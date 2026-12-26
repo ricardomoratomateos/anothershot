@@ -1,0 +1,55 @@
+namespace bloodshot.domain
+
+priv const FLOOR_PERCENTILE: f64 = 0.1
+priv const LOUD_PERCENTILE: f64 = 0.95
+/// How far from the noise floor towards the loud parts quiet ends.
+priv const QUIET_SHARE: f64 = 0.35
+/// Nothing louder than this is silence.
+priv const LOUDEST_QUIET: f64 = -30.0
+/// Less than this between floor and loud, in dB, and there is no clear speech.
+priv const LEAST_RANGE: f64 = 12.0
+/// Digital silence is minus infinity, which no threshold can be computed from.
+priv const DEAF: f64 = -120.0
+priv const SHORTEST_SILENCE: f64 = 0.8
+/// Kept next to sound, so that words are not clipped.
+priv const AIR: f64 = 0.2
+
+/// Seconds of the recording in which nothing is said.
+@derive(Copy, Eq, Show)
+pub struct Silence {
+    pub from: f64
+    pub to: f64
+}
+
+/// The quiet stretches worth cutting. `levels` are in dBFS, one every `step` seconds.
+pub fn silences(levels: Vec<f64>, step: f64) -> Vec<Silence> {
+    let found: Vec<Silence> = []
+    if levels.is_empty() { return found }
+    let heard: Vec<f64> = []
+    for level in levels { heard.push(std.f64.max(level, DEAF)) }
+    let sorted = heard.clone()
+    sorted.sort()
+    let floor = percentile(sorted, FLOOR_PERCENTILE)
+    let loud = percentile(sorted, LOUD_PERCENTILE)
+    if loud - floor < LEAST_RANGE { return found }
+    let threshold = std.f64.min(floor + (loud - floor) * QUIET_SHARE, LOUDEST_QUIET)
+    let start: u64 = 0
+    for i in 0..heard.len() + 1 {
+        if i < heard.len() && heard[i] < threshold { continue }
+        let from = start.to_f64() * step
+        let to = i.to_f64() * step
+        // Half a step of slack: seconds made of steps are not exact.
+        if i > start && to - from > SHORTEST_SILENCE - step / 2.0 {
+            found.push(Silence {
+                from: if start == 0 { from } else { from + AIR },
+                to: if i == heard.len() { to } else { to - AIR },
+            })
+        }
+        start = i + 1
+    }
+    found
+}
+
+priv fn percentile(sorted: Vec<f64>, share: f64) -> f64 {
+    sorted[((sorted.len() - 1).to_f64() * share + 0.5).to_u64()]
+}

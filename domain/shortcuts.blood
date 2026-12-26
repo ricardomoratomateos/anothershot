@@ -1,0 +1,51 @@
+namespace bloodshot.domain
+
+priv const SHOWN_SECONDS: f64 = 1.5
+
+/// A keyboard shortcut on screen, in seconds of the recording.
+pub struct ShownShortcut {
+    pub label: str
+    pub from: f64
+    pub to: f64
+}
+
+priv struct KeyPress {
+    at: f64
+    label: str
+}
+
+/// The shortcuts in the recorder's log, one at a time. Repeats are counted, not listed.
+pub fn shown_shortcuts(log: str) -> Vec<ShownShortcut> {
+    let shown: Vec<ShownShortcut> = []
+    let latest = 0.0
+    let pressed = ""
+    let times: u64 = 0
+    for line in log.lines() {
+        let .Some(press) = parse_press(line) else { continue }
+        if press.at < latest { continue }
+        latest = press.at
+        if !shown.is_empty() {
+            let last = shown.len() - 1
+            if press.label == pressed && press.at <= shown[last].to {
+                times += 1
+                shown[last].label = "$pressed ×$times"
+                shown[last].to = press.at + SHOWN_SECONDS
+                continue
+            }
+            shown[last].to = std.f64.min(shown[last].to, press.at)
+        }
+        pressed = press.label.clone()
+        times = 1
+        shown.push(ShownShortcut { label: press.label.clone(), from: press.at, to: press.at + SHOWN_SECONDS })
+    }
+    shown
+}
+
+/// `k <second> <label>`; every other line belongs to the pointer.
+priv fn parse_press(line: str) -> Option<KeyPress> {
+    let fields = line.split(" ")
+    if fields.len() != 3 || fields[0] != "k" || fields[2].is_empty() { return .None }
+    let at = std.num.parse_f64(fields[1]) ?? std.f64.NAN
+    if !std.f64.is_finite(at) { return .None }
+    .Some(KeyPress { at, label: fields[2].clone() })
+}

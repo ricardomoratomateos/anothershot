@@ -1,0 +1,83 @@
+namespace bloodshot.domain
+
+/// A dark screen with a soft gradient at the bottom and a red mark at `mark`.
+priv fn picture(mark: u64) -> Vec<u8> {
+    let pixels: Vec<u8> = []
+    for y in 0..48u64 {
+        for x in 0..64u64 {
+            let shade = if y < 24 { 30 } else { (40 + x * 2 + y).to_u8() }
+            let is_mark = y >= 4 && y < 8 && x >= mark && x < mark + 4
+            pixels.push(if is_mark { 220 } else { shade })
+            pixels.push(shade)
+            pixels.push(shade)
+            pixels.push(255)
+        }
+    }
+    pixels
+}
+
+/// Total milliseconds and number of pictures, leaving the last one in `canvas`.
+priv fn play(file: Vec<u8>, mut canvas: Vec<u8>) -> (u64, u64) fails { image.Error } {
+    let reader = image.gif_open(file.view_of(), image.Caps.default())?
+    let total: u64 = 0
+    let count: u64 = 0
+    while image.gif_next(file.view_of(), mut reader)? is .Some(frame) {
+        total += frame.delay_ms.to_u64()
+        count += 1
+        canvas = reader.frame().pixels.clone()
+    }
+    assert reader.loop_count() is .Some(0)
+    (total, count)
+}
+
+test "a decoder gets back flat colours exactly and gradients closely" {
+    let gif = MovingGif.new(64, 48)
+    gif.add(picture(10).view_of(), 0.1)?
+    gif.add(picture(40).view_of(), 0.1)?
+    let canvas: Vec<u8> = []
+    let (_, count) = play(gif.finish(), mut canvas)?
+    let wanted = picture(40)
+    assert count == 2
+    assert canvas.slice(0, 64 * 24 * 4) == wanted.slice(0, 64 * 24 * 4)
+    for i in 0..wanted.len() {
+        let gap = if canvas[i] > wanted[i] { canvas[i] - wanted[i] } else { wanted[i] - canvas[i] }
+        assert gap <= 6
+    }
+}
+
+test "an unchanged picture only lengthens the one before" {
+    let gif = MovingGif.new(64, 48)
+    gif.add(picture(10).view_of(), 0.5)?
+    gif.add(picture(10).view_of(), 0.5)?
+    let canvas: Vec<u8> = []
+    let (total, count) = play(gif.finish(), mut canvas)?
+    assert count == 1
+    assert total == 1000
+}
+
+test "rounding of the delays does not add up" {
+    let gif = MovingGif.new(64, 48)
+    for i in 0..60u64 { gif.add(picture(i % 2 * 20).view_of(), 1.0 / 15.0)? }
+    let canvas: Vec<u8> = []
+    let (total, count) = play(gif.finish(), mut canvas)?
+    assert count == 60
+    assert total == 4000
+}
+
+test "pictures faster than a viewer can show keep the total time" {
+    let gif = MovingGif.new(64, 48)
+    for i in 0..100u64 { gif.add(picture(i % 50).view_of(), 0.01)? }
+    let canvas: Vec<u8> = []
+    let (total, count) = play(gif.finish(), mut canvas)?
+    assert count < 60
+    assert total == 1000
+}
+
+test "a still longer than one delay can hold keeps its length" {
+    let gif = MovingGif.new(64, 48)
+    gif.add(picture(10).view_of(), 700.0)?
+    let canvas: Vec<u8> = []
+    let (total, _) = play(gif.finish(), mut canvas)?
+    assert total == 700_000
+    assert canvas.slice(0, 64 * 24 * 4) == picture(10).slice(0, 64 * 24 * 4)
+}

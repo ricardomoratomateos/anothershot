@@ -57,3 +57,8 @@ test "an empty track hides the pointer" {
     assert poses.len() == 121
     assert poses[60].shape == PointerShape.Hidden
 }
+
+test "shortcut lines are not pointer samples" {
+    let track = PointerTrack.parse("d 0.5 10 10 0\nk 3.0 ⌘S\nd 1.0 20 20 0\n")
+    assert track.clicks().len() == 2
+}

@@ -4,6 +4,7 @@ namespace bloodshot.domain
 priv const SHORTEST: f64 = 0.2
 priv const ADDED_ZOOM: f64 = 3.0
 priv const DEFAULT_SCALE: f64 = 1.8
+priv const ADDED_NOTE: f64 = 3.0
 
 /// Seconds of the recording that stay in the video, and how fast they play.
 @derive(Copy, Eq, Show)
@@ -22,6 +23,36 @@ pub enum VideoFormat {
     Tall,
 }
 
+@derive(Copy, Eq, Show)
+pub enum NoteKind {
+    Text,
+    Arrow,
+}
+
+/// Something written or pointed at over the video, placed in pixels of the recording.
+/// An arrow goes from (x, y) to (end_x, end_y); a text is centred at (x, y).
+@derive(Eq, Show)
+pub struct Note {
+    pub kind: NoteKind
+    pub from: f64
+    pub to: f64
+    pub x: f64
+    pub y: f64
+    pub end_x: f64
+    pub end_y: f64
+    pub text: str
+}
+
+/// The corner of the video where the camera is shown.
+@derive(Copy, Eq, Show)
+pub enum CameraPlace {
+    Hidden,
+    BottomRight,
+    BottomLeft,
+    TopLeft,
+    TopRight,
+}
+
 /// What the user can change. The recording itself is never touched.
 @derive(Eq, Show)
 pub struct EditState {
@@ -31,6 +62,10 @@ pub struct EditState {
     /// `.None` shows the recording alone.
     pub backdrop: Option<u32>
     pub hides_secrets: bool
+    pub notes: Vec<Note>
+    pub camera: CameraPlace
+    pub shows_subtitles: bool
+    pub shows_shortcuts: bool
 }
 
 /// An edit and the way back. A change that makes no sense leaves it as it was.
@@ -42,7 +77,18 @@ pub struct VideoEdit {
 
 pub fn VideoEdit.of(duration: f64, move zooms: Vec<Zoom>, backdrop: Option<u32>) -> VideoEdit {
     let clips: Vec<Clip> = [Clip { from: 0.0, to: duration, speed: 1.0 }]
-    VideoEdit { now: EditState { clips, zooms, format: .Original, backdrop, hides_secrets: true }, duration, past: [] }
+    let now = EditState {
+        clips,
+        zooms,
+        format: .Original,
+        backdrop,
+        hides_secrets: true,
+        notes: [],
+        camera: .BottomRight,
+        shows_subtitles: false,
+        shows_shortcuts: true,
+    }
+    VideoEdit { now, duration, past: [] }
 }
 
 /// Cuts a clip in two at a second of the recording.
@@ -154,6 +200,102 @@ pub fn VideoEdit.set_format(mut edit: VideoEdit, format: VideoFormat) {
 pub fn VideoEdit.toggle_secrets(mut edit: VideoEdit) {
     let next = edit.now.clone()
     next.hides_secrets = !next.hides_secrets
+    edit.change(move next)
+}
+
+/// Adds a note that starts at its `from` and lasts as long as there is room. Its `to` is ignored.
+pub fn VideoEdit.add_note(mut edit: VideoEdit, move note: Note) {
+    let added = note
+    added.from = std.f64.max(added.from, 0.0)
+    added.to = std.f64.min(added.from + ADDED_NOTE, edit.duration)
+    if added.to - added.from < SHORTEST { return }
+    let next = edit.now.clone()
+    next.notes.push(move added)
+    edit.change(move next)
+}
+
+/// Changes when a note is shown. Notes may overlap.
+pub fn VideoEdit.move_note(mut edit: VideoEdit, index: u64, from: f64, to: f64) {
+    if index >= edit.now.notes.len() { return }
+    if within(from, to, 0.0, edit.duration) is .Some((start, end)) {
+        let next = edit.now.clone()
+        next.notes[index].from = start
+        next.notes[index].to = end
+        edit.change(move next)
+    }
+}
+
+pub fn VideoEdit.place_note(mut edit: VideoEdit, index: u64, x: f64, y: f64, end_x: f64, end_y: f64) {
+    if index >= edit.now.notes.len() { return }
+    let next = edit.now.clone()
+    next.notes[index].x = x
+    next.notes[index].y = y
+    next.notes[index].end_x = end_x
+    next.notes[index].end_y = end_y
+    edit.change(move next)
+}
+
+/// A note left without words is removed.
+pub fn VideoEdit.write_note(mut edit: VideoEdit, index: u64, text: str) {
+    if index >= edit.now.notes.len() { return }
+    let written = text.trim()
+    if written.is_empty() {
+        edit.remove_note(index)
+        return
+    }
+    let next = edit.now.clone()
+    next.notes[index].text = move written
+    edit.change(move next)
+}
+
+pub fn VideoEdit.remove_note(mut edit: VideoEdit, index: u64) {
+    if index >= edit.now.notes.len() { return }
+    let next = edit.now.clone()
+    let _ = next.notes.remove(index) catch { std.NotFound { .. } => { return } }
+    edit.change(move next)
+}
+
+/// Bottom right, bottom left, top left, top right, hidden and back.
+pub fn VideoEdit.next_camera(mut edit: VideoEdit) {
+    let next = edit.now.clone()
+    next.camera = match next.camera {
+        .BottomRight => .BottomLeft,
+        .BottomLeft => .TopLeft,
+        .TopLeft => .TopRight,
+        .TopRight => .Hidden,
+        .Hidden => .BottomRight,
+    }
+    edit.change(move next)
+}
+
+pub fn VideoEdit.toggle_subtitles(mut edit: VideoEdit) {
+    let next = edit.now.clone()
+    next.shows_subtitles = !next.shows_subtitles
+    edit.change(move next)
+}
+
+pub fn VideoEdit.toggle_shortcuts(mut edit: VideoEdit) {
+    let next = edit.now.clone()
+    next.shows_shortcuts = !next.shows_shortcuts
+    edit.change(move next)
+}
+
+/// Takes the silences, in time order, out of the clips as one change. A video has to show
+/// something, so silences that cover all of it change nothing.
+pub fn VideoEdit.cut_silences(mut edit: VideoEdit, silences: Vec<Silence>) {
+    let kept: Vec<Clip> = []
+    for clip in edit.now.clips {
+        let start = clip.from
+        for silence in silences {
+            if silence.to <= start || silence.from >= clip.to { continue }
+            if silence.from - start >= SHORTEST { kept.push(Clip { from: start, to: silence.from, speed: clip.speed }) }
+            start = silence.to
+        }
+        if clip.to - start >= SHORTEST { kept.push(Clip { from: start, to: clip.to, speed: clip.speed }) }
+    }
+    if kept.is_empty() { return }
+    let next = edit.now.clone()
+    next.clips = move kept
     edit.change(move next)
 }
 

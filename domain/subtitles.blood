@@ -1,0 +1,101 @@
+namespace bloodshot.domain
+
+priv const LONGEST_LINE: u64 = 42
+priv const LONGEST_SHOWN: f64 = 5.0
+/// Silence that ends a line even in the middle of a sentence.
+priv const PAUSE: f64 = 0.7
+priv const LINGER: f64 = 0.4
+priv const HIDDEN: str = "•••"
+
+/// A word heard in the recording, in seconds of it.
+pub struct SpokenWord {
+    pub text: str
+    pub from: f64
+    pub to: f64
+}
+
+/// A line of text on screen, in seconds of the recording.
+pub struct Subtitle {
+    pub text: str
+    pub from: f64
+    pub to: f64
+}
+
+/// One word per line, `from to text`. Lines that cannot be trusted are dropped.
+pub fn SpokenWord.parse(log: str) -> Vec<SpokenWord> {
+    let words: Vec<SpokenWord> = []
+    let latest = 0.0
+    for line in log.lines() {
+        let .Some(word) = parse_word(line) else { continue }
+        if word.from < latest { continue }
+        latest = word.from
+        words.push(move word)
+    }
+    words
+}
+
+priv fn parse_word(line: str) -> Option<SpokenWord> {
+    let fields = line.split(" ")
+    if fields.len() != 3 || fields[2].is_empty() { return .None }
+    let from = std.num.parse_f64(fields[0]) ?? std.f64.NAN
+    let to = std.num.parse_f64(fields[1]) ?? std.f64.NAN
+    if !(std.f64.is_finite(from) && std.f64.is_finite(to)) || to < from { return .None }
+    .Some(SpokenWord { text: fields[2].clone(), from, to })
+}
+
+/// The words as lines short enough to read, with any secret in them hidden.
+pub fn subtitles_of(words: Vec<SpokenWord>) -> Vec<Subtitle> fails { regex.Refused } {
+    let lines = lines_of(words)
+    let detector = SecretDetector.new()?
+    let subtitles: Vec<Subtitle> = []
+    for i in 0..lines.len() {
+        let next = if i + 1 < lines.len() { lines[i + 1].from } else { std.f64.INFINITY }
+        subtitles.push(Subtitle {
+            text: without_secrets(lines[i].text, mut detector),
+            from: lines[i].from,
+            to: std.f64.min(lines[i].to + LINGER, next),
+        })
+    }
+    subtitles
+}
+
+/// Each line ends where its last word does.
+priv fn lines_of(words: Vec<SpokenWord>) -> Vec<Subtitle> {
+    let lines: Vec<Subtitle> = []
+    for word in words {
+        if lines.is_empty() || starts_line(lines[lines.len() - 1], word) {
+            lines.push(Subtitle { text: word.text.clone(), from: word.from, to: word.to })
+        } else {
+            let last = lines.len() - 1
+            lines[last].text.push(" ")
+            lines[last].text.push(word.text)
+            lines[last].to = word.to
+        }
+    }
+    lines
+}
+
+priv fn starts_line(line: Subtitle, word: SpokenWord) -> bool {
+    line.text.ends_with(".") || line.text.ends_with("?") || line.text.ends_with("!")
+        || word.from - line.to > PAUSE
+        || word.to - line.from > LONGEST_SHOWN
+        || characters(line.text) + 1 + characters(word.text) > LONGEST_LINE
+}
+
+priv fn characters(text: str) -> u64 {
+    let count: u64 = 0
+    for _ in text.chars() { count += 1 }
+    count
+}
+
+priv fn without_secrets(line: str, mut detector: SecretDetector) -> str {
+    let shown = ""
+    let from: u64 = 0
+    for finding in detector.scan(line) {
+        shown.push(line[from..finding.span.start])
+        shown.push(HIDDEN)
+        from = finding.span.end
+    }
+    shown.push(line[from..line.len()])
+    shown
+}

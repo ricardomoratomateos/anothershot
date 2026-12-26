@@ -1,0 +1,485 @@
+namespace bloodshot.domain
+
+/// One entry of each colour table is left for "as in the picture before".
+priv const MOST_COLORS: u64 = 255
+/// Palette entries that can be exact copies of common colours, so that flat areas stay flat.
+priv const MOST_EXACT: u64 = 96
+/// A colour is common from this part of the picture on: one in `COMMON_PART` pixels.
+priv const COMMON_PART: u64 = 500
+/// Cells of a table indexed by 6 bits of red, green and blue.
+priv const CELLS: u64 = 262_144
+/// Weighted squared distance from which a colour looks clearly wrong, about 10 levels per channel.
+priv const BAD_DISTANCE: i64 = 900
+priv const BAD_FLAG: u16 = 256
+/// Badly mapped pixels that justify new colours: 1 in `BAD_PART` of the changed ones, within
+/// these limits, so that a small new icon counts both alone and in the middle of a scroll.
+priv const BAD_PART: u64 = 100
+priv const FEWEST_BAD: u64 = 32
+priv const ENOUGH_BAD: u64 = 1000
+/// How much more the pixels that are about to be drawn count for new colours.
+priv const CHANGED_WEIGHT: u32 = 4
+/// Centiseconds. Viewers slow down anything shorter.
+priv const MIN_DELAY: u64 = 2
+priv const MAX_DELAY: u64 = 65_535
+/// Offset of the delay inside a graphic control extension.
+priv const DELAY_AT: u64 = 4
+
+/// An animated GIF that loops, built one picture at a time. Only what changed is stored.
+pub struct MovingGif {
+    priv width: u32
+    priv height: u32
+    /// The last picture that was drawn, as it came in. Empty before the first.
+    priv shown: Vec<u8>
+    priv palette: Palette
+    /// Share of badly mapped pixels that the palette had when it was new.
+    priv usual_bad: f64
+    priv out: Vec<u8>
+    priv seconds: f64
+    /// Centiseconds given to the pictures before the last one.
+    priv written: u64
+    /// Where the delay of the last picture goes in `out`.
+    priv delay_at: u64
+}
+
+struct Palette {
+    /// Little-endian RGBA, opaque.
+    priv colors: Vec<u32>
+    /// Per cell: 0 when not looked up yet, else the index plus one, maybe with `BAD_FLAG`.
+    priv nearest: Vec<u16>
+}
+
+@derive(Copy)
+struct Tally {
+    changed: u64
+    bad: u64
+}
+
+pub fn MovingGif.new(width: u32, height: u32) -> MovingGif {
+    let out: Vec<u8> = []
+    out.push_bytes(b"GIF89a")
+    push_word(mut out, width)
+    push_word(mut out, height)
+    // No global colour table: every picture brings its own.
+    out.push_bytes([0u8, 0, 0])
+    out.push_bytes([0x21u8, 0xff, 11])
+    out.push_bytes(b"NETSCAPE2.0")
+    out.push_bytes([3u8, 1, 0, 0, 0])
+    let palette = Palette { colors: [], nearest: [] }
+    MovingGif { width, height, shown: [], palette, usual_bad: 0.0, out, seconds: 0.0, written: 0, delay_at: 0 }
+}
+
+/// The next picture, opaque RGBA, and how long it is shown.
+pub fn MovingGif.add(mut gif: MovingGif, rgba: [u8], seconds: f64) fails { BadFrame, image.Error } {
+    if gif.width == 0 || gif.height == 0 || gif.width > 65_535 || gif.height > 65_535
+        || rgba.len() != gif.width.to_u64() * gif.height.to_u64() * 4 {
+        fail BadFrame {}
+    }
+    let start = gif.seconds
+    gif.seconds += seconds
+    let rect = PixelRect { left: 0, top: 0, right: gif.width, bottom: gif.height }
+    if !gif.shown.is_empty() {
+        let .Some(changed) = changed_rect(gif.shown.view_of(), rgba, gif.width, gif.height) else { return }
+        // No room for two pictures of the shortest delay: leave this one out, or the whole
+        // movie would get longer. The next one is compared with what is on screen.
+        let begins = std.num.max(centiseconds(start), gif.written + MIN_DELAY)
+        if centiseconds(gif.seconds) < begins + MIN_DELAY { return }
+        gif.close_picture(begins)
+        rect = changed
+    }
+    gif.draw(rgba, rect)?
+}
+
+/// The whole file. Empty when there was no picture.
+pub fn MovingGif.finish(mut gif: MovingGif) -> Vec<u8> {
+    if gif.shown.is_empty() { return [] }
+    gif.close_picture(centiseconds(gif.seconds))
+    gif.out.push(0x3b)
+    std.mem.take(mut gif.out)
+}
+
+priv fn centiseconds(seconds: f64) -> u64 { (seconds * 100.0 + 0.5).to_u64() }
+
+/// Sets the delay of the last picture so that it ends at `end`. Rounding does not add up because
+/// `end` comes from the total time.
+priv fn MovingGif.close_picture(mut gif: MovingGif, end: u64) {
+    // Only a movie shorter than `MIN_DELAY` gets longer than it is.
+    let delay = if end > gif.written + MIN_DELAY { end - gif.written } else { MIN_DELAY }
+    gif.written += delay
+    let now = std.num.min(delay, MAX_DELAY)
+    gif.out[gif.delay_at] = (now & 255).to_u8()
+    gif.out[gif.delay_at + 1] = (now >> 8).to_u8()
+    let left = delay - now
+    // A delay has 16 bits: longer stills go on with invisible one-pixel pictures.
+    while left > 0 {
+        let part = std.num.min(left, MAX_DELAY)
+        push_control(mut gif.out, part.to_u32(), .Some(0))
+        gif.out.push_bytes([0x2cu8, 0, 0, 0, 0, 1, 0, 1, 0, 0x80, 0, 0, 0, 0, 0, 0, 2, 2, 0x44, 0x01, 0])
+        left -= part
+    }
+}
+
+priv fn MovingGif.draw(mut gif: MovingGif, rgba: [u8], rect: PixelRect) fails { image.Error } {
+    let width = rect.right - rect.left
+    let height = rect.bottom - rect.top
+    let pixels: Vec<u8> = Vec.filled(width.to_u64() * height.to_u64() * 4, 0)
+    let is_first = gif.palette.colors.is_empty()
+    if is_first { gif.palette = Palette.of(rgba, gif.shown.view_of()) }
+    let tally = gif.palette.paint(rgba, gif.shown.view_of(), gif.width, rect, mut pixels)
+    let expected = (gif.usual_bad * tally.changed.to_f64()).to_u64()
+    let allowed = std.num.clamp(tally.changed / BAD_PART, FEWEST_BAD, ENOUGH_BAD)
+    let is_stale = !is_first && tally.bad > expected + allowed
+    if is_stale {
+        gif.palette = Palette.of(rgba, gif.shown.view_of())
+        tally = gif.palette.paint(rgba, gif.shown.view_of(), gif.width, rect, mut pixels)
+    }
+    if (is_first || is_stale) && tally.changed > 0 { gif.usual_bad = tally.bad.to_f64() / tally.changed.to_f64() }
+    let encoded = image.gif_encode(image.Image { w: width, h: height, pixels })?
+    gif.delay_at = gif.out.len() + DELAY_AT
+    splice(mut gif.out, encoded.view_of(), rect)
+    gif.remember(rgba, rect)
+}
+
+priv fn MovingGif.remember(mut gif: MovingGif, rgba: [u8], rect: PixelRect) {
+    if gif.shown.is_empty() {
+        gif.shown.push_bytes(rgba)
+        return
+    }
+    let stride = gif.width.to_u64() * 4
+    let length = (rect.right - rect.left).to_u64() * 4
+    for y in rect.top.to_u64()..rect.bottom.to_u64() {
+        let at = y * stride + rect.left.to_u64() * 4
+        gif.shown.copy_from_slice(at, rgba, at, length)
+    }
+}
+
+/// Turns a single-picture GIF into a picture of the animation at `rect`: its global colour table
+/// becomes a local one.
+priv fn splice(mut out: Vec<u8>, encoded: [u8], rect: PixelRect) {
+    let size = encoded[10] & 7
+    let table_end = 13 + (2u64 << size.to_u64()) * 3
+    let at = table_end
+    let transparent: Option<u8> = .None
+    if encoded[at] == 0x21 {
+        transparent = .Some(encoded[at + 6])
+        at += 8
+    }
+    // The image descriptor is 10 bytes; the last byte of the file is its end mark.
+    at += 10
+    push_control(mut out, 0, transparent)
+    out.push(0x2c)
+    push_word(mut out, rect.left)
+    push_word(mut out, rect.top)
+    push_word(mut out, rect.right - rect.left)
+    push_word(mut out, rect.bottom - rect.top)
+    out.push(0x80 | size)
+    out.push_bytes(encoded[13..table_end])
+    out.push_bytes(encoded[at..encoded.len() - 1])
+}
+
+/// Graphic control extension with disposal Keep.
+priv fn push_control(mut out: Vec<u8>, delay: u32, transparent: Option<u8>) {
+    out.push_bytes([0x21u8, 0xf9, 4])
+    out.push(if transparent.is_some() { 5 } else { 4 })
+    push_word(mut out, delay)
+    out.push(transparent ?? 0)
+    out.push(0)
+}
+
+priv fn push_word(mut out: Vec<u8>, value: u32) {
+    out.push((value & 255).to_u8())
+    out.push(((value >> 8) & 255).to_u8())
+}
+
+/// The smallest rectangle that holds every pixel that differs.
+priv fn changed_rect(before: [u8], now: [u8], width: u32, height: u32) -> Option<PixelRect> {
+    let stride = width.to_u64() * 4
+    let left = width.to_u64()
+    let right: u64 = 0
+    let top = height.to_u64()
+    let bottom: u64 = 0
+    for y in 0..height.to_u64() {
+        let old = before[y * stride..(y + 1) * stride]
+        let new = now[y * stride..(y + 1) * stride]
+        if old == new { continue }
+        top = std.num.min(top, y)
+        bottom = y + 1
+        for x in 0..left {
+            if std.bytes.load_u32_le(old, x * 4) != std.bytes.load_u32_le(new, x * 4) {
+                left = x
+                break
+            }
+        }
+        let end = width.to_u64()
+        while end > right && std.bytes.load_u32_le(old, end * 4 - 4) == std.bytes.load_u32_le(new, end * 4 - 4) {
+            end -= 1
+        }
+        right = end
+    }
+    if bottom == 0 { return .None }
+    .Some(PixelRect { left: left.to_u32(), top: top.to_u32(), right: right.to_u32(), bottom: bottom.to_u32() })
+}
+
+/// Writes the colours of `rect` into `pixels`, which starts transparent and stays so where the
+/// picture did not change.
+priv fn Palette.paint(mut palette: Palette, rgba: [u8], shown: [u8], width: u32, rect: PixelRect, mut pixels: Vec<u8>) -> Tally {
+    let is_first = shown.is_empty()
+    let across = (rect.right - rect.left).to_u64()
+    let down = (rect.bottom - rect.top).to_u64()
+    let target: [u8] = pixels.view_of_mut()
+    let changed: u64 = 0
+    let bad: u64 = 0
+    let last: u32 = 0
+    let color: u32 = 0
+    let is_bad: u64 = 0
+    for y in 0..down {
+        let from = ((y + rect.top.to_u64()) * width.to_u64() + rect.left.to_u64()) * 4
+        for x in 0..across {
+            let at = from + x * 4
+            let source = std.bytes.load_u32_le(rgba, at)
+            let to = (y * across + x) * 4
+            if !is_first && source == std.bytes.load_u32_le(shown, at) {
+                std.bytes.store_u32_le_slice(mut target, to, 0)
+                continue
+            }
+            // Screens have long runs of one colour. Alpha is never 0, so `last` starts unused.
+            if source != last {
+                let found = palette.look_up(source)
+                color = palette.colors[(found & 255).to_u64() - 1]
+                is_bad = if found >= BAD_FLAG { 1 } else { 0 }
+                last = source
+            }
+            std.bytes.store_u32_le_slice(mut target, to, color)
+            changed += 1
+            bad += is_bad
+        }
+    }
+    Tally { changed, bad }
+}
+
+priv fn cell_of(color: u32) -> u64 {
+    (((color & 0xfc) >> 2) | ((color & 0xfc00) >> 4) | ((color & 0xfc_0000) >> 6)).to_u64()
+}
+
+priv fn Palette.look_up(mut palette: Palette, color: u32) -> u16 {
+    let cell = cell_of(color)
+    if palette.nearest[cell] == 0 { palette.nearest[cell] = palette.search(color) }
+    palette.nearest[cell]
+}
+
+priv fn Palette.search(palette: Palette, color: u32) -> u16 {
+    let r = (color & 255).to_i64()
+    let g = ((color >> 8) & 255).to_i64()
+    let b = ((color >> 16) & 255).to_i64()
+    let least: i64 = 1_000_000_000
+    let best: u64 = 0
+    for i in 0..palette.colors.len() {
+        let other = palette.colors[i]
+        let dr = r - (other & 255).to_i64()
+        let dg = g - ((other >> 8) & 255).to_i64()
+        let db = b - ((other >> 16) & 255).to_i64()
+        let distance = 2 * dr * dr + 4 * dg * dg + 3 * db * db
+        if distance < least {
+            least = distance
+            best = i
+        }
+    }
+    let entry = (best + 1).to_u16()
+    if least > BAD_DISTANCE { entry | BAD_FLAG } else { entry }
+}
+
+/// The pixels of one cell.
+@derive(Copy)
+struct Bin {
+    count: u32
+    red: u32
+    green: u32
+    blue: u32
+    /// Majority vote for the exact colour of the cell.
+    major: u32
+    votes: u32
+}
+
+/// Past this, a cell stops counting so that its sums fit.
+priv const FULL_BIN: u32 = 16_000_000
+
+priv fn count_run(mut bins: Vec<Bin>, color: u32, weight: u32) {
+    let cell = cell_of(color)
+    let bin = bins[cell]
+    if bin.count >= FULL_BIN { return }
+    bin.count += weight
+    bin.red += (color & 255) * weight
+    bin.green += ((color >> 8) & 255) * weight
+    bin.blue += ((color >> 16) & 255) * weight
+    if bin.major == color {
+        bin.votes += weight
+    } else if bin.votes >= weight {
+        bin.votes -= weight
+    } else {
+        bin.major = color
+        bin.votes = weight - bin.votes
+    }
+    bins[cell] = bin
+}
+
+priv fn histogram(rgba: [u8], shown: [u8]) -> Vec<Bin> {
+    let bins: Vec<Bin> = Vec.filled(CELLS, Bin { count: 0, red: 0, green: 0, blue: 0, major: 0, votes: 0 })
+    let run: u32 = 0
+    let color: u32 = 0
+    let weight: u32 = 1
+    for i in 0..rgba.len() / 4 {
+        let next = std.bytes.load_u32_le(rgba, i * 4)
+        let heavier = if !shown.is_empty() && next != std.bytes.load_u32_le(shown, i * 4) { CHANGED_WEIGHT } else { 1 }
+        if next == color && heavier == weight && run < 4096 {
+            run += 1
+            continue
+        }
+        if run > 0 { count_run(mut bins, color, run * weight) }
+        color = next
+        weight = heavier
+        run = 1
+    }
+    if run > 0 { count_run(mut bins, color, run * weight) }
+    bins
+}
+
+/// A used cell, as median cut sees it.
+@derive(Copy)
+struct Shade {
+    cell: u64
+    weight: f64
+    r: f64
+    g: f64
+    b: f64
+}
+
+priv fn Shade.channel(shade: Shade, axis: u8) -> f64 {
+    if axis == 0 { shade.r } else if axis == 1 { shade.g } else { shade.b }
+}
+
+priv fn Shade.color(shade: Shade) -> u32 {
+    (shade.r + 0.5).to_u64().to_u32() | ((shade.g + 0.5).to_u64().to_u32() << 8)
+        | ((shade.b + 0.5).to_u64().to_u32() << 16) | 0xff00_0000
+}
+
+/// A group of shades that would share one colour.
+@derive(Copy)
+struct Cluster {
+    start: u32
+    end: u32
+    mean: Shade
+    /// Weighted squared error along `axis`, the channel where it is largest.
+    error: f64
+    axis: u8
+}
+
+priv fn Cluster.of(shades: Vec<Shade>, start: u64, end: u64) -> Cluster {
+    let weight = 0.0
+    let r = 0.0
+    let g = 0.0
+    let b = 0.0
+    let rr = 0.0
+    let gg = 0.0
+    let bb = 0.0
+    for i in start..end {
+        let s = shades[i]
+        weight += s.weight
+        r += s.r * s.weight
+        g += s.g * s.weight
+        b += s.b * s.weight
+        rr += s.r * s.r * s.weight
+        gg += s.g * s.g * s.weight
+        bb += s.b * s.b * s.weight
+    }
+    let mean = Shade { cell: 0, weight, r: r / weight, g: g / weight, b: b / weight }
+    let red = 2.0 * (rr - r * mean.r)
+    let green = 4.0 * (gg - g * mean.g)
+    let blue = 3.0 * (bb - b * mean.b)
+    let error = std.f64.max(red, std.f64.max(green, blue))
+    let axis: u8 = if error == green { 1 } else if error == red { 0 } else { 2 }
+    // A lone shade has nothing to split; rounding must not say otherwise.
+    Cluster { start: start.to_u32(), end: end.to_u32(), mean, error: if end - start < 2 { 0.0 } else { error }, axis }
+}
+
+/// Median cut at the mean: splits the group with the largest error until there are `most`.
+priv fn cut(mut shades: Vec<Shade>, most: u64) -> Vec<Cluster> {
+    let clusters: Vec<Cluster> = []
+    if shades.is_empty() { return clusters }
+    clusters.push(Cluster.of(shades, 0, shades.len()))
+    while clusters.len() < most {
+        let worst: u64 = 0
+        for i in 1..clusters.len() {
+            if clusters[i].error > clusters[worst].error { worst = i }
+        }
+        let group = clusters[worst]
+        if group.error <= 0.0 { break }
+        let limit = group.mean.channel(group.axis)
+        let first = group.start.to_u64()
+        let past = group.end.to_u64()
+        let middle = first
+        for i in first..past {
+            if shades[i].channel(group.axis) < limit {
+                let low = shades[i]
+                shades[i] = shades[middle]
+                shades[middle] = low
+                middle += 1
+            }
+        }
+        if middle == first || middle == past {
+            clusters[worst].error = 0.0
+            continue
+        }
+        clusters[worst] = Cluster.of(shades, first, middle)
+        clusters.push(Cluster.of(shades, middle, past))
+    }
+    clusters
+}
+
+/// The smallest count that leaves at most `MOST_EXACT` common colours.
+priv fn common_count(bins: Vec<Bin>, total: u64) -> u32 {
+    let floor = std.num.max(total / COMMON_PART, 1).to_u32()
+    loop {
+        let found: u64 = 0
+        for cell in 0..CELLS {
+            if is_common(bins[cell], floor) { found += 1 }
+        }
+        if found <= MOST_EXACT { return floor }
+        floor *= 2
+    }
+}
+
+/// Frequent, and mostly one exact colour.
+priv fn is_common(bin: Bin, floor: u32) -> bool { bin.count >= floor && bin.votes >= bin.count / 2 }
+
+/// Colours for a picture: the common ones as they are, median cut for the rest.
+priv fn Palette.of(rgba: [u8], shown: [u8]) -> Palette {
+    let bins = histogram(rgba, shown)
+    let palette = Palette { colors: [], nearest: Vec.filled(CELLS, 0) }
+    let total: u64 = 0
+    for cell in 0..CELLS { total += bins[cell].count.to_u64() }
+    let floor = common_count(bins, total)
+    let shades: Vec<Shade> = []
+    for cell in 0..CELLS {
+        let bin = bins[cell]
+        if bin.count == 0 { continue }
+        if is_common(bin, floor) {
+            palette.colors.push(bin.major)
+            palette.nearest[cell] = palette.colors.len().to_u16()
+        } else {
+            let weight = bin.count.to_u64().to_f64()
+            shades.push(Shade {
+                cell,
+                weight,
+                r: bin.red.to_u64().to_f64() / weight,
+                g: bin.green.to_u64().to_f64() / weight,
+                b: bin.blue.to_u64().to_f64() / weight,
+            })
+        }
+    }
+    let clusters = cut(mut shades, MOST_COLORS - palette.colors.len())
+    for i in 0..clusters.len() { palette.colors.push(clusters[i].mean.color()) }
+    for i in 0..shades.len() {
+        let shade = shades[i]
+        palette.nearest[shade.cell] = palette.search(shade.color())
+    }
+    palette
+}

@@ -30,7 +30,7 @@ fn AgentRecorder.start(mut recorder: AgentRecorder, window_id: u32) needs { MacS
     let target = BsTarget { area: BsRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, kind: BS_TARGET_AREA, window_id: 0, picture: 0 }
     if MacSys.record_target(window_id, mut target) != 1 { fail RecordingFailed {} }
     let name = capture_name()?
-    recorder.files.start(name, target, BsRecordOptions { microphone: 0, system_audio: 0, agent: 1 })?
+    recorder.files.start(name, target, BsRecordOptions { microphone: 0, system_audio: 0, agent: 1, camera: 0, shortcuts: 0 })?
     recorder.running = .Some(name)
     recorder.saved = .None
 }

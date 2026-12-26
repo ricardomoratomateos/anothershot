@@ -4,9 +4,15 @@ namespace bloodshot.infrastructure
 @derive(Copy)
 pub struct EditorFailed {}
 
-@derive(Copy, Eq, Show)
+/// Large enough to read, small enough to post.
+priv const GIF_WIDTH: u32 = 960
+priv const GIF_RATE: u32 = 15
+/// Seconds of sound per level, to tell speech from silence.
+priv const LEVEL_STEP: f64 = 0.05
+
+@derive(Eq, Show)
 pub enum EditorOutcome {
-    Exported,
+    Exported { path: str },
     Discarded,
 }
 
@@ -42,6 +48,11 @@ struct VideoEditor {
     priv edit: bloodshot.domain.VideoEdit
     priv scan: bloodshot.application.MovieScan
     priv search: Search
+    /// Every shortcut pressed while recording.
+    priv shortcuts: Vec<bloodshot.domain.ShownShortcut>
+    /// `.None` until the user asks for subtitles and macOS has heard the recording.
+    priv subtitles: Option<Vec<bloodshot.domain.Subtitle>>
+    priv listens: bool
 }
 
 /// `pointer` is what the recorder wrote next to the movie.
@@ -55,7 +66,7 @@ fn VideoEditor.open(movie: str, pointer: str, backdrops: Vec<bloodshot.domain.Ba
         margin: 0,
         radius: 0.0,
     }
-    let info = BsMovieInfo { seconds: 0.0, width: 0, height: 0 }
+    let info = BsMovieInfo { seconds: 0.0, width: 0, height: 0, has_camera: 0, has_sound: 0 }
     if MacSys.editor_open(movie, if with_window { 1 } else { 0 }, strip.view_of(), layout, mut info) != 1 { fail EditorFailed {} }
     let track = bloodshot.domain.PointerTrack.parse(pointer)
     let zooms = bloodshot.domain.automatic_zooms(track.clicks(), info.seconds)
@@ -65,6 +76,9 @@ fn VideoEditor.open(movie: str, pointer: str, backdrops: Vec<bloodshot.domain.Ba
         edit: bloodshot.domain.VideoEdit.of(info.seconds, move zooms, if backdrops.is_empty() { .None } else { .Some(0) }),
         scan: bloodshot.application.MovieScan.new(info.width, info.height),
         search: .Running,
+        shortcuts: bloodshot.domain.shown_shortcuts(pointer),
+        subtitles: .None,
+        listens: false,
     }
     editor.show() catch {
         err => {
@@ -75,23 +89,42 @@ fn VideoEditor.open(movie: str, pointer: str, backdrops: Vec<bloodshot.domain.Ba
     editor
 }
 
-/// Lets the user edit until the video is at `path` or is not wanted. Meanwhile it looks for secrets.
+/// Lets the user edit until the video is at `path`, or a GIF next to it, or neither is wanted.
+/// Meanwhile it looks for secrets.
 fn VideoEditor.run(mut editor: VideoEditor, path: str) -> EditorOutcome needs { MacSys, std.sys.Fs, bloodshot.application.TextRecognizer } fails { EditorFailed, std.sys.IoError } {
-    let wants_export = false
+    // What to export once the secrets are found and the subtitles are written.
+    let wanted = BS_EDIT_NOTHING
     loop {
         let is_searching = editor.search == Search.Running
-        if wants_export && !is_searching {
-            wants_export = false
-            if editor.export(path)? { return .Exported }
+        if wanted != BS_EDIT_NOTHING && !is_searching && !editor.listens {
+            let target = if wanted == BS_EDIT_GIF { gif_beside(path) } else { path.clone() }
+            let is_done = if wanted == BS_EDIT_GIF { editor.export_gif(target)? } else { editor.export(target)? }
+            if is_done { return .Exported { path: target } }
+            wanted = BS_EDIT_NOTHING
         }
-        let asked = BsEdit { kind: BS_EDIT_NOTHING, index: 0, from: 0.0, to: 0.0 }
+        let asked = BsEdit { kind: BS_EDIT_NOTHING, index: 0, from: 0.0, to: 0.0, x: 0.0, y: 0.0, end_x: 0.0, end_y: 0.0 }
         MacSys.editor_wait(mut asked, if is_searching { 1 } else { 0 })
         match asked.kind {
             BS_EDIT_NOTHING => editor.search_on()?,
             BS_EDIT_DISCARD => { return .Discarded }
-            BS_EDIT_EXPORT => { wants_export = true }
+            BS_EDIT_EXPORT | BS_EDIT_GIF => { wanted = asked.kind }
+            BS_EDIT_SUBTITLES => {
+                editor.edit.toggle_subtitles()
+                editor.listen()
+                editor.show()?
+            }
+            BS_EDIT_HEARD => {
+                editor.write_subtitles()?
+                editor.show()?
+            }
+            BS_EDIT_SILENCES => {
+                let silences = silences_heard()
+                if silences.is_empty() { MacSys.flash_notice("No silences found.", BS_NOTICE_PROBLEM) }
+                editor.edit.cut_silences(silences)
+                editor.show()?
+            }
             _ => {
-                editor.edit.apply(asked)
+                editor.edit.apply(asked, typed_note())
                 editor.show()?
             }
         }
@@ -150,11 +183,108 @@ fn VideoEditor.export(_editor: VideoEditor, path: str) -> bool needs { MacSys, s
     false
 }
 
+priv fn gif_beside(video: str) -> str {
+    let name = if video.ends_with(".mp4") { video[0..video.len() - 4].clone() } else { video.clone() }
+    "$name.gif"
+}
+
+/// `false` when the user stopped it.
+priv fn VideoEditor.export_gif(_editor: VideoEditor, path: str) -> bool needs { MacSys, std.sys.Fs } fails { EditorFailed, std.sys.IoError } {
+    let size = BsSize { width: 0, height: 0 }
+    if MacSys.editor_stills_begin(GIF_WIDTH, GIF_RATE, mut size) != 1 { fail EditorFailed {} }
+    defer MacSys.editor_stills_end()
+    let gif = bloodshot.domain.MovingGif.new(size.width, size.height)
+    let still: Vec<u8> = Vec.filled(size.width.to_u64() * size.height.to_u64() * 4, 0)
+    loop {
+        match MacSys.editor_stills_next(mut still) {
+            1 => gif.add(still, 1.0 / GIF_RATE.to_u64().to_f64()) catch {
+                _ => { fail EditorFailed {} }
+            },
+            0 => break,
+            -2 => { return false }
+            _ => { fail EditorFailed {} }
+        }
+    }
+    std.sys.Fs.write(path, gif.finish())?
+    true
+}
+
+/// Starts to write down what is said, the first time that it is needed.
+priv fn VideoEditor.listen(mut editor: VideoEditor) needs { MacSys } {
+    if !editor.edit.now.shows_subtitles || editor.listens || editor.subtitles is .Some(_) { return }
+    let cuts: Vec<f64> = []
+    for silence in silences_heard() { cuts.push((silence.from + silence.to) / 2.0) }
+    if MacSys.editor_listen(cuts) == 1 {
+        editor.listens = true
+        return
+    }
+    editor.edit.toggle_subtitles()
+    MacSys.flash_notice("Subtitles need Speech Recognition. Allow it in System Settings.", BS_NOTICE_PROBLEM)
+}
+
+priv fn VideoEditor.write_subtitles(mut editor: VideoEditor) needs { MacSys } fails { EditorFailed } {
+    editor.listens = false
+    let none: Vec<u8> = []
+    let bytes: Vec<u8> = Vec.filled(MacSys.editor_words(mut none), 0)
+    let _ = MacSys.editor_words(mut bytes)
+    let words = bloodshot.domain.SpokenWord.parse(std.text.from_utf8_lossy(bytes))
+    if words.is_empty() { MacSys.flash_notice("No words were heard.", BS_NOTICE_PROBLEM) }
+    editor.subtitles = .Some(bloodshot.domain.subtitles_of(words) catch { regex.Refused { .. } => { fail EditorFailed {} } })
+}
+
+priv fn silences_heard() -> Vec<bloodshot.domain.Silence> needs { MacSys } {
+    let none: Vec<f64> = []
+    let levels: Vec<f64> = Vec.filled(MacSys.editor_levels(LEVEL_STEP, mut none), 0.0)
+    let _ = MacSys.editor_levels(LEVEL_STEP, mut levels)
+    bloodshot.domain.silences(levels, LEVEL_STEP)
+}
+
+priv fn typed_note() -> str needs { MacSys } {
+    let none: Vec<u8> = []
+    let bytes: Vec<u8> = Vec.filled(MacSys.editor_text(mut none), 0)
+    let _ = MacSys.editor_text(mut bytes)
+    std.text.from_utf8_lossy(bytes)
+}
+
+/// Hands over the notes and the captions, which the next update draws.
+priv fn VideoEditor.show_overlays(editor: VideoEditor) needs { MacSys } fails { EditorFailed } {
+    let notes: Vec<BsNote> = []
+    let note_text = std.bytes.Bytes.new()
+    for note in editor.edit.now.notes {
+        notes.push(BsNote {
+            from: note.from,
+            to: note.to,
+            x: note.x,
+            y: note.y,
+            end_x: note.end_x,
+            end_y: note.end_y,
+            kind: match note.kind { .Text => BS_NOTE_TEXT, .Arrow => BS_NOTE_ARROW },
+            text_len: note.text.len().to_u32(),
+        })
+        note_text.push_bytes(note.text)
+    }
+    let captions: Vec<BsCaption> = []
+    let caption_text = std.bytes.Bytes.new()
+    if editor.subtitles is .Some(subtitles) {
+        for line in subtitles {
+            captions.push(BsCaption { from: line.from, to: line.to, kind: BS_CAPTION_SUBTITLE, text_len: line.text.len().to_u32() })
+            caption_text.push_bytes(line.text)
+        }
+    }
+    for shortcut in editor.shortcuts {
+        captions.push(BsCaption { from: shortcut.from, to: shortcut.to, kind: BS_CAPTION_SHORTCUT, text_len: shortcut.label.len().to_u32() })
+        caption_text.push_bytes(shortcut.label)
+    }
+    if MacSys.editor_overlays(notes, note_text.view_of(), captions, caption_text.view_of()) != 1 { fail EditorFailed {} }
+}
+
 priv fn VideoEditor.show(editor: VideoEditor) needs { MacSys } fails { EditorFailed } {
+    editor.show_overlays()?
     let state = editor.edit.now.clone()
     let width = editor.info.width.to_u64().to_f64()
     let height = editor.info.height.to_u64().to_f64()
     let canvas = bloodshot.domain.Canvas.around(width, height, state.format, state.backdrop is .Some(_))
+    let bubble: Option<bloodshot.domain.Bubble> = if editor.info.has_camera == 1 { canvas.bubble(state.camera) } else { .None }
     let camera = bloodshot.domain.camera_shots(state.zooms, editor.poses, width, height)
     let shots: Vec<BsShot> = []
     for index in 0..camera.len() {
@@ -185,13 +315,20 @@ priv fn VideoEditor.show(editor: VideoEditor) needs { MacSys } fails { EditorFai
         format: match state.format { .Original => 0, .Wide => 1, .Square => 2, .Tall => 3 },
         hides_secrets: if state.hides_secrets { 1 } else { 0 },
         unused: 0,
+        camera_x: if bubble is .Some(circle) { circle.x } else { 0.0 },
+        camera_y: if bubble is .Some(circle) { circle.y } else { 0.0 },
+        camera_side: if bubble is .Some(circle) { circle.side } else { 0.0 },
+        subtitles: if state.shows_subtitles { 1 } else { 0 },
+        shortcuts: if state.shows_shortcuts { 1 } else { 0 },
     }
     if MacSys.editor_update(picture, shots, clips, zooms) != 1 { fail EditorFailed {} }
 }
 
-priv fn bloodshot.domain.VideoEdit.apply(mut edit: bloodshot.domain.VideoEdit, asked: BsEdit) {
+priv fn bloodshot.domain.VideoEdit.apply(mut edit: bloodshot.domain.VideoEdit, asked: BsEdit, move text: str) {
     if asked.kind == BS_EDIT_UNDO { return edit.undo() }
     if asked.kind == BS_EDIT_SECRETS { return edit.toggle_secrets() }
+    if asked.kind == BS_EDIT_SHORTCUTS { return edit.toggle_shortcuts() }
+    if asked.kind == BS_EDIT_CAMERA { return edit.next_camera() }
     if asked.kind == BS_EDIT_BACKDROP {
         return edit.set_backdrop(if asked.index < 0 { .None } else { .Some(asked.index.to_u32()) })
     }
@@ -206,6 +343,20 @@ priv fn bloodshot.domain.VideoEdit.apply(mut edit: bloodshot.domain.VideoEdit, a
         BS_EDIT_ZOOM_MOVE => edit.move_zoom(index, asked.from, asked.to),
         BS_EDIT_ZOOM_SCALE => edit.next_zoom_scale(index),
         BS_EDIT_ZOOM_CUT => edit.remove_zoom(index),
+        BS_EDIT_NOTE_ADD => edit.add_note(bloodshot.domain.Note {
+            kind: if asked.index == BS_NOTE_ARROW { .Arrow } else { .Text },
+            from: asked.from,
+            to: asked.from,
+            x: asked.x,
+            y: asked.y,
+            end_x: asked.end_x,
+            end_y: asked.end_y,
+            text,
+        }),
+        BS_EDIT_NOTE_MOVE => edit.move_note(index, asked.from, asked.to),
+        BS_EDIT_NOTE_PLACE => edit.place_note(index, asked.x, asked.y, asked.end_x, asked.end_y),
+        BS_EDIT_NOTE_WRITE => edit.write_note(index, text),
+        BS_EDIT_NOTE_CUT => edit.remove_note(index),
         BS_EDIT_FORMAT => edit.set_format(match index { 1 => .Wide, 2 => .Square, 3 => .Tall, _ => .Original }),
         _ => (),
     }

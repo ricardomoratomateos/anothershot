@@ -1,0 +1,18 @@
+namespace bloodshot.domain
+
+test "a shortcut is shown until the next one starts" {
+    let shown = shown_shortcuts("m 0.5 1 1 0\nk 1.0 ⌘S\nk nan ⌘X\nk 2.0 ⌘Q\n")
+    assert shown.len() == 2
+    assert shown[0].label == "⌘S"
+    assert shown[0].to == 2.0
+    assert shown[1].to == 3.5
+}
+
+test "a repeated shortcut is counted while it is still shown" {
+    let shown = shown_shortcuts("k 1.0 ⌘Z\nk 2.0 ⌘Z\nk 3.0 ⌘Z\nk 6.0 ⌘Z\n")
+    assert shown.len() == 2
+    assert shown[0].label == "⌘Z ×3"
+    assert shown[0].from == 1.0
+    assert shown[0].to == 4.5
+    assert shown[1].label == "⌘Z"
+}

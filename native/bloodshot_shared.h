@@ -68,5 +68,9 @@ extern const NSTimeInterval BSRepaintDelay;
 // Makes ready what the first capture would have to wait for.
 void BSWarmOverlay(void);
 void BSWarmReader(void);
+BOOL BSEditorIsShown(void);
+// An arrow, or a text on a label centred at its `from`, as the review draws them. `area` is where it
+// goes, from the top left. NULL = nothing to draw.
+CGImageRef BSCreateMarkImage(BsMark mark, NSString *text, CGFloat stroke, CGRect *area) CF_RETURNS_RETAINED;
 
 #endif

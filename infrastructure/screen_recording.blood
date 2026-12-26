@@ -18,7 +18,7 @@ pub fn RecordingFiles.of(home: str) -> RecordingFiles {
 pub fn RecordingFiles.record(files: RecordingFiles, name: str) -> bool needs { MacSys, std.sys.Fs } fails { RecordingFailed, std.sys.IoError } {
     let target = BsTarget { area: BsRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, kind: BS_TARGET_AREA, window_id: 0, picture: 0 }
     if MacSys.select_target(1, mut target) != 1 { return false }
-    let options = BsRecordOptions { microphone: 0, system_audio: 0, agent: 0 }
+    let options = BsRecordOptions { microphone: 0, system_audio: 0, agent: 0, camera: 0, shortcuts: 0 }
     if MacSys.record_setup(target, mut options) != 1 { return false }
     files.start(name, target, options)?
     MacSys.record_wait()
@@ -48,7 +48,10 @@ pub fn RecordingFiles.edit(files: RecordingFiles, name: str, backdrops: Vec<bloo
         _ => ?
     }
     files.forget(name)?
-    if outcome == EditorOutcome.Discarded { .None } else { .Some(video) }
+    match outcome {
+        .Discarded => .None,
+        .Exported { path } => .Some(path),
+    }
 }
 
 /// Saves a recording with the automatic edit, without asking.
@@ -104,7 +107,7 @@ priv fn open_movie(movie: str, backdrops: Vec<bloodshot.domain.Backdrop>, with_w
 pub fn edit_movie(movie: str, video: str, backdrops: Vec<bloodshot.domain.Backdrop>) -> bool needs { MacSys, std.sys.Fs, bloodshot.application.TextRecognizer } fails { EditorFailed, std.sys.IoError } {
     let editor = open_movie(movie, backdrops, true)?
     defer MacSys.editor_close()
-    editor.run(video)? == EditorOutcome.Exported
+    editor.run(video)? is .Exported { .. }
 }
 
 priv fn RecordingFiles.forget(files: RecordingFiles, name: str) needs { std.sys.Fs } fails { std.sys.IoError } {

@@ -843,8 +843,19 @@ uint64_t bs_ocr_run(const uint8_t *rgba, size_t len, uint32_t width, uint32_t he
 
         VNRecognizeTextRequest *request = BSTextRequest();
         VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:image options:@{}];
-        NSError *error = nil;
-        const BOOL ok = [handler performRequests:@[ request ] error:&error];
+        __block NSError *error = nil;
+        __block BOOL ok = NO;
+        if (BSEditorIsShown() && NSThread.isMainThread) {
+            // Reading takes a third of a second, and the editor answers meanwhile.
+            ok = [BSAwait(NSDate.distantFuture, ^(BSFinish finish) {
+              dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                const BOOL read = [handler performRequests:@[ request ] error:&error];
+                finish(@(read), error);
+              });
+            }) boolValue];
+        } else {
+            ok = [handler performRequests:@[ request ] error:&error];
+        }
         CGImageRelease(image);
         if (!ok) {
             NSLog(@"bloodshot: OCR failed: %@", error.localizedDescription);
@@ -1088,6 +1099,19 @@ static CGContextRef BSDrawMark(const BsMark *mark, NSString *text, CGFloat base,
         [NSGraphicsContext restoreGraphicsState];
     }
     return context;
+}
+
+CGImageRef BSCreateMarkImage(BsMark mark, NSString *text, CGFloat stroke, CGRect *area) {
+    if (mark.tool == BS_TOOL_TEXT) {
+        const NSSize size = BSNote(&mark, text, stroke * mark.scale).size, pad = BSNotePadding(stroke * mark.scale);
+        mark.from_x -= size.width / 2 + pad.width;
+        mark.from_y -= size.height / 2 + pad.height;
+    }
+    CGContextRef drawn = BSDrawMark(&mark, text, stroke, CGRectInfinite, area);
+    if (!drawn) return NULL;
+    CGImageRef image = CGBitmapContextCreateImage(drawn);
+    CGContextRelease(drawn);
+    return image;
 }
 
 // An annotation in the review: its own layer, so that it can be dragged.

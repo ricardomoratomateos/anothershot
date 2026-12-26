@@ -64,6 +64,8 @@ pub struct BsRecordOptions {
     pub microphone: i32
     pub system_audio: i32
     pub agent: i32
+    pub camera: i32
+    pub shortcuts: i32
 }
 
 @repr(C) @derive(Copy)
@@ -105,7 +107,6 @@ pub struct BsZoom {
 }
 
 @repr(C)
-@derive(Copy)
 pub struct BsCanvas {
     pub x: f64
     pub y: f64
@@ -117,6 +118,46 @@ pub struct BsCanvas {
     pub format: i32
     pub hides_secrets: i32
     pub unused: i32
+    pub camera_x: f64
+    pub camera_y: f64
+    pub camera_side: f64
+    pub subtitles: i32
+    pub shortcuts: i32
+}
+
+@repr(C)
+@derive(Copy)
+pub struct BsNote {
+    pub from: f64
+    pub to: f64
+    pub x: f64
+    pub y: f64
+    pub end_x: f64
+    pub end_y: f64
+    pub kind: i32
+    pub text_len: u32
+}
+
+pub const BS_NOTE_TEXT: i32 = 0
+pub const BS_NOTE_ARROW: i32 = 1
+
+@repr(C)
+@derive(Copy)
+pub struct BsCaption {
+    pub from: f64
+    pub to: f64
+    pub kind: i32
+    pub text_len: u32
+}
+
+pub const BS_CAPTION_SUBTITLE: i32 = 0
+pub const BS_CAPTION_SHORTCUT: i32 = 1
+
+@repr(C)
+@derive(Copy)
+pub struct BsSize {
+    pub width: u32
+    pub height: u32
 }
 
 @repr(C)
@@ -126,6 +167,10 @@ pub struct BsEdit {
     pub index: i32
     pub from: f64
     pub to: f64
+    pub x: f64
+    pub y: f64
+    pub end_x: f64
+    pub end_y: f64
 }
 
 @repr(C)
@@ -134,6 +179,8 @@ pub struct BsMovieInfo {
     pub seconds: f64
     pub width: u32
     pub height: u32
+    pub has_camera: i32
+    pub has_sound: i32
 }
 
 pub const BS_EDIT_NOTHING: i32 = 0
@@ -151,6 +198,17 @@ pub const BS_EDIT_BACKDROP: i32 = 11
 pub const BS_EDIT_FORMAT: i32 = 12
 pub const BS_EDIT_UNDO: i32 = 13
 pub const BS_EDIT_SECRETS: i32 = 14
+pub const BS_EDIT_NOTE_ADD: i32 = 15
+pub const BS_EDIT_NOTE_MOVE: i32 = 16
+pub const BS_EDIT_NOTE_PLACE: i32 = 17
+pub const BS_EDIT_NOTE_WRITE: i32 = 18
+pub const BS_EDIT_NOTE_CUT: i32 = 19
+pub const BS_EDIT_CAMERA: i32 = 20
+pub const BS_EDIT_SUBTITLES: i32 = 21
+pub const BS_EDIT_SHORTCUTS: i32 = 22
+pub const BS_EDIT_SILENCES: i32 = 23
+pub const BS_EDIT_HEARD: i32 = 24
+pub const BS_EDIT_GIF: i32 = 25
 
 @repr(C)
 @derive(Copy)
@@ -192,6 +250,14 @@ pub extern service MacSys {
     fn record_ended() -> i32 = "bs_record_ended"
     fn editor_open(path: [u8], with_window: i32, backdrops: [u8], layout: BsBackdrops, mut info: BsMovieInfo) -> i32 = "bs_editor_open"
     fn editor_update(canvas: BsCanvas, shots: [BsShot], clips: [BsClip], zooms: [BsZoom]) -> i32 = "bs_editor_update"
+    fn editor_overlays(notes: [BsNote], note_text: [u8], captions: [BsCaption], caption_text: [u8]) -> i32 = "bs_editor_overlays"
+    fn editor_text(mut out: [u8]) -> u64 = "bs_editor_text"
+    fn editor_listen(cuts: [f64]) -> i32 = "bs_editor_listen"
+    fn editor_words(mut out: [u8]) -> u64 = "bs_editor_words"
+    fn editor_levels(step: f64, mut out: [f64]) -> u64 = "bs_editor_levels"
+    fn editor_stills_begin(width: u32, rate: u32, mut out: BsSize) -> i32 = "bs_editor_stills_begin"
+    fn editor_stills_next(mut rgba: [u8]) -> i32 = "bs_editor_stills_next"
+    fn editor_stills_end() = "bs_editor_stills_end"
     fn editor_wait(mut edit: BsEdit, busy: i32) = "bs_editor_wait"
     fn editor_next_frame(mut luma: [u8], mut from: f64, mut until: f64) -> i32 = "bs_editor_next_frame"
     fn editor_frame_rows(top: u32, bottom: u32, mut rgba: [u8]) -> i32 = "bs_editor_frame_rows"

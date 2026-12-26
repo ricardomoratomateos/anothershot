@@ -7,6 +7,9 @@ priv const TALLEST: f64 = 2160.0
 priv const MARGIN: f64 = 0.055
 /// Rounder than the corners of a window, which would show black behind them.
 priv const MOVIE_CORNER: f64 = 0.02
+/// Both relative to the shorter side of the canvas.
+priv const BUBBLE_SIDE: f64 = 0.22
+priv const BUBBLE_GAP: f64 = 0.035
 
 /// The picture of a finished video: its size, and where the recording goes in it.
 @derive(Copy, Eq, Show)
@@ -43,6 +46,31 @@ pub fn Canvas.around(width: f64, height: f64, format: VideoFormat, has_backdrop:
         y: (down.to_u64().to_f64() - height * scale) / 2.0,
         scale,
         radius: if has_backdrop { longest * MOVIE_CORNER * scale } else { 0.0 },
+    }
+}
+
+/// The square around the camera's circle: its top left corner and its side, in canvas pixels.
+@derive(Copy, Eq, Show)
+pub struct Bubble {
+    pub x: f64
+    pub y: f64
+    pub side: f64
+}
+
+pub fn Canvas.bubble(canvas: Canvas, place: CameraPlace) -> Option<Bubble> {
+    let width = canvas.width.to_u64().to_f64()
+    let height = canvas.height.to_u64().to_f64()
+    let shorter = std.f64.min(width, height)
+    let side = shorter * BUBBLE_SIDE
+    let gap = shorter * BUBBLE_GAP
+    let right = width - gap - side
+    let bottom = height - gap - side
+    match place {
+        .Hidden => .None,
+        .BottomRight => .Some(Bubble { x: right, y: bottom, side }),
+        .BottomLeft => .Some(Bubble { x: gap, y: bottom, side }),
+        .TopLeft => .Some(Bubble { x: gap, y: gap, side }),
+        .TopRight => .Some(Bubble { x: right, y: gap, side }),
     }
 }
 

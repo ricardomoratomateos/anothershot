@@ -4,11 +4,11 @@ The best screenshot tool in history. It also records your screen and edits the v
 
 ![A terminal with its secrets covered by frosted glass, on a purple and orange backdrop](docs/hero.png)
 
-- **Records and edits.** The camera zooms in where you click and follows the mouse, the cursor is large and smooth, and a timeline lets you cut, speed up and move the zooms.
+- **Records and edits.** The camera zooms in where you click and follows the mouse, the cursor is large and smooth, and a timeline lets you cut, speed up and move the zooms. Add your camera, subtitles, texts and arrows, and save an MP4 or a GIF.
 - **Hides secrets for you.** API keys, tokens, passwords, URL credentials and emails are found with on-device text recognition and covered before you copy.
 - **Works with AI agents.** An MCP server lets them see your windows with the secrets already covered.
 - **Looks good.** Put the capture on your blurred wallpaper or a built-in gradient, with rounded corners and a shadow.
-- **Fast and small.** About 0.3 s for a 2880×1800 image, including text recognition, on an Apple Silicon Mac. The whole app is 4 MB. See the [benchmarks](BENCHMARKS.md).
+- **Fast and small.** The screen freezes about 35 ms after you press the shortcut. The whole app is 2.4 MB, video editor included, and waits in 12 MB of memory. See the [benchmarks](BENCHMARKS.md).
 - **Private.** It has no network code. A capture only leaves the app when you copy or save it, or when an agent you connected asks for one.
 
 ## The glass is fake, on purpose
@@ -45,12 +45,22 @@ In the review window:
 
 ### Record the screen
 
-Press `⌥⇧5`, then drag an area, press `space` to pick a window or `↩` for the whole screen. Turn the microphone and the Mac's sound on or off and press `↩`. You can pause, and `⌥⇧5` stops. The editor opens with the video already edited:
+Press `⌥⇧5`, then drag an area, press `space` to pick a window or `↩` for the whole screen. Turn on what you want in the video and press `↩`:
+
+- **Mic** and **Mac sound**.
+- **Camera**, in a circle. You see it while you record, and it is a track of its own, so you can move it or take it out later.
+- **Shortcuts**, such as `⌘S`. Only combinations with `⌘` or `⌃` are written down, never what you type.
+
+You can pause, and `⌥⇧5` stops. The editor opens with the video already edited:
 
 - The camera zooms in on your clicks and follows the pointer. Drag a red block to move or resize a zoom, `Z` adds one and `⌫` removes the selected one.
 - `S` splits the video at the playhead, `⌫` removes the selected part and **Speed** plays it faster or slower.
+- `T` adds a text and `A` an arrow: point at the video where it goes. Drag it to move it, double-click a text to rewrite it, and use its blue block for when it shows.
+- **Subtitles** are written from your voice by macOS, on your Mac. Read them before you share: a secret said aloud is only hidden if it looks like one in writing.
+- **Cut out the silences** removes every pause at once.
+- The camera goes to the next corner each time you press its button, and then away.
 - Pick a backdrop and a format: original, 16:9, 1:1 or 9:16.
-- `space` plays, `⌘Z` undoes, `⌘S` saves an MP4 on the Desktop.
+- `space` plays, `⌘Z` undoes, `⌘S` saves an MP4 on the Desktop and **GIF** saves a GIF, without sound.
 
 It looks for secrets while you edit, and covers them with the same fake glass. The glass follows the text when it scrolls. A secret that is on screen for less than a sixth of a second can be missed, so **watch the video before you share it**.
 
@@ -84,7 +94,7 @@ claude mcp add bloodshot -- /Applications/Bloodshot.app/Contents/MacOS/bloodshot
 | `stop_recording` | The path of the MP4, on your Desktop |
 | `recording_frame` | One moment of a video |
 
-So you can ask your agent to record a demo. While it records, a bar says so and lets you pause or stop. It cannot turn on the microphone or the Mac's sound. The video is edited and its secrets are covered when it is saved.
+So you can ask your agent to record a demo. While it records, a bar says so and lets you pause or stop. It cannot turn on the microphone, the Mac's sound, the camera or the shortcuts. The video is edited and its secrets are covered when it is saved.
 
 Secrets are covered before the image reaches the agent. If text recognition fails, the agent gets an error and no image. A notice appears when an agent captures.
 
@@ -100,17 +110,17 @@ cp -R dist/Bloodshot.app /Applications/
 open /Applications/Bloodshot.app
 ```
 
-macOS asks for Screen Recording permission the first time. Allow it, then open Bloodshot again. It lives in the menu bar, where you can also turn on **Open at login**.
+macOS asks for Screen Recording permission the first time. Allow it, then open Bloodshot again. It asks for the microphone, the camera, the shortcuts (Input Monitoring) and the subtitles (Speech Recognition) only when you turn them on. It lives in the menu bar, where you can also turn on **Open at login**.
 
 The app is signed ad hoc, so macOS asks for the permission again after every build. Set `SIGN_IDENTITY` to a certificate of yours to avoid that. There is no notarized download yet.
 
 ## How it is built
 
-- `domain/`: secret detection, the glass and the backdrops. Pure Blood.
+- `domain/`: secret detection, the glass, the backdrops, the camera moves, the edit, the subtitles and the GIF encoder. Pure Blood.
 - `application/`: the use cases: hide secrets and read text.
 - `infrastructure/`: the bridge to macOS and the MCP server.
 - `native/`: a thin Objective-C layer for ScreenCaptureKit, Vision and AppKit.
-- `packaging/`: the app bundle and its icon.
+- `packaging/`: the app bundle, its icon and the disk image.
 
 ```sh
 blood check && blood lint && blood test

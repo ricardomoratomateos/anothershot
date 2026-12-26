@@ -145,12 +145,14 @@ typedef struct {
     int32_t microphone;
     int32_t system_audio;
     int32_t agent;  // started by an agent, so the bar says so
+    int32_t camera;
+    int32_t shortcuts;  // writes the ones pressed, never what is typed
 } BsRecordOptions;
 // A window, or the display under the pointer when window_id is 0. 1 = ok.
 int32_t bs_record_target(uint32_t window_id, BsTarget *out);
-// Lets the user turn the sounds on or off, then counts down. 1 = record now, 0 = cancelled.
+// Lets the user choose the sounds, the camera and the shortcuts, then counts down. 1 = record now, 0 = cancelled.
 int32_t bs_record_setup(const BsTarget *target, BsRecordOptions *options);
-// Records to a QuickTime movie at `path`, a track per source. The file survives a crash. 1 = ok.
+// Records to a QuickTime movie at `path`, a track per source: the screen, then the camera. The file survives a crash. 1 = ok.
 int32_t bs_record_begin(const BsTarget *target, const BsRecordOptions *options, const uint8_t *path, size_t path_len);
 // Shows the time, Pause and Stop. Blocks until the user stops, or macOS ends the recording.
 void bs_record_wait(void);
@@ -165,7 +167,8 @@ int32_t bs_record_ended(void);
 // Finishes the file. 1 = ok, 0 = nothing usable was recorded.
 int32_t bs_record_end(void);
 // Next to the movie it writes `path`.pointer: a line `kind seconds x y shape` for each change, where
-// kind is m, d or u (moved, button down, button up) and x and y are pixels of the movie.
+// kind is m, d or u (moved, button down, button up) and x and y are pixels of the movie. A shortcut
+// is a line `k seconds label`, such as "k 3.2500 ⌘S".
 
 // Editor of a recording, one at a time: open, update, then wait (and update) until EXPORT or
 // DISCARD, export, close. What the edit means is decided outside: this draws it.
@@ -191,12 +194,29 @@ typedef struct {
     int32_t format;          // BS_FORMAT_*
     int32_t hides_secrets;   // draws the covers
     int32_t unused;
+    double camera_x, camera_y, camera_side;  // the circle's square. Side 0 = hidden
+    int32_t subtitles, shortcuts;            // are shown, for the buttons
 } BsCanvas;
 enum { BS_FORMAT_ORIGINAL = 0, BS_FORMAT_WIDE = 1, BS_FORMAT_SQUARE = 2, BS_FORMAT_TALL = 3 };
+// An annotation: a text centred at x, y or an arrow that points at end_x, end_y, in movie pixels.
+typedef struct {
+    double from, to, x, y, end_x, end_y;
+    int32_t kind;            // BS_NOTE_*
+    uint32_t text_len;       // its share of the text passed next to the notes
+} BsNote;
+enum { BS_NOTE_TEXT = 0, BS_NOTE_ARROW = 1 };
+// Words at the bottom of the video, during seconds of the movie.
+typedef struct {
+    double from, to;
+    int32_t kind;            // BS_CAPTION_*
+    uint32_t text_len;
+} BsCaption;
+enum { BS_CAPTION_SUBTITLE = 0, BS_CAPTION_SHORTCUT = 1 };
 typedef struct {
     int32_t kind;            // BS_EDIT_*
     int32_t index;
     double from, to;
+    double x, y, end_x, end_y;  // notes only
 } BsEdit;
 enum {
     BS_EDIT_EXPORT = 1,
@@ -213,10 +233,22 @@ enum {
     BS_EDIT_FORMAT = 12,     // `index` is BS_FORMAT_*
     BS_EDIT_UNDO = 13,
     BS_EDIT_SECRETS = 14,    // hide them or not
+    BS_EDIT_NOTE_ADD = 15,   // kind `index` at second `from`, with its place and bs_editor_text
+    BS_EDIT_NOTE_MOVE = 16,  // note `index` is now from..to
+    BS_EDIT_NOTE_PLACE = 17, // note `index` is now at x, y, end_x, end_y
+    BS_EDIT_NOTE_WRITE = 18, // note `index` now says bs_editor_text
+    BS_EDIT_NOTE_CUT = 19,   // remove note `index`
+    BS_EDIT_CAMERA = 20,     // the next corner
+    BS_EDIT_SUBTITLES = 21,  // show them or not
+    BS_EDIT_SHORTCUTS = 22,  // show them or not
+    BS_EDIT_SILENCES = 23,   // cut them all out
+    BS_EDIT_HEARD = 24,      // bs_editor_words has the words
+    BS_EDIT_GIF = 25,        // export as a GIF
 };
 typedef struct {
     double seconds;
     uint32_t width, height;
+    int32_t has_camera, has_sound;
 } BsMovieInfo;
 // Opens a movie. Without a window it can only be exported. The backdrops are as in bs_review_open. 1 = ok.
 int32_t bs_editor_open(const uint8_t *path, size_t path_len, int32_t with_window, const uint8_t *backdrop_rgba,
@@ -224,6 +256,19 @@ int32_t bs_editor_open(const uint8_t *path, size_t path_len, int32_t with_window
 // `shots` has one element per 1/60 s of the movie. 1 = ok.
 int32_t bs_editor_update(const BsCanvas *canvas, const BsShot *shots, size_t shot_count, const BsClip *clips,
                          size_t clip_count, const BsZoom *zooms, size_t zoom_count);
+// What is drawn over the movie from the next update on. Each list has its texts one after another. 1 = ok.
+int32_t bs_editor_overlays(const BsNote *notes, size_t note_count, const uint8_t *note_text, size_t note_text_len,
+                           const BsCaption *captions, size_t caption_count, const uint8_t *caption_text,
+                           size_t caption_text_len);
+// The text that came with the last BsEdit, in UTF-8. Returns the full length; copies only when it fits.
+uint64_t bs_editor_text(uint8_t *out, size_t out_len);
+// Writes down what is said, on this Mac, in the language the user chose. It listens piece by piece,
+// and `cuts` are the seconds of silence between them. BS_EDIT_HEARD follows. 1 = started.
+int32_t bs_editor_listen(const double *cuts, size_t count);
+// One line per word, `from to word`, in seconds of the movie. Returns the full length; copies only when it fits.
+uint64_t bs_editor_words(uint8_t *out, size_t out_len);
+// How loud the voice is, in dBFS, one value per `step` seconds. Returns how many; copies only when they fit.
+uint64_t bs_editor_levels(double step, double *out, size_t count);
 // Blocks until the user changes something, exports or discards. While `busy` it only looks and
 // can answer with kind 0.
 void bs_editor_wait(BsEdit *edit, int32_t busy);
@@ -251,6 +296,15 @@ void bs_editor_progress(double done);
 // Writes the edited video as an MP4, with its sounds mixed into one track. Shows the progress.
 // 1 = ok, 0 = failed, -1 = the user cancelled.
 int32_t bs_editor_export(const uint8_t *path, size_t path_len);
+// The edited video as RGBA pictures no wider than `width`, `rate` per second, for a GIF: begin, next
+// until it answers 0, end. Shows the progress.
+typedef struct {
+    uint32_t width, height;
+} BsSize;
+int32_t bs_editor_stills_begin(uint32_t width, uint32_t rate, BsSize *out);
+// 1 = ok, 0 = the end, -1 = failed, -2 = the user cancelled.
+int32_t bs_editor_stills_next(uint8_t *rgba, size_t len);
+void bs_editor_stills_end(void);
 void bs_editor_close(void);
 // The picture of a movie at a moment, as an image handle. 0 = failure.
 uint64_t bs_movie_frame(const uint8_t *path, size_t path_len, double second);
