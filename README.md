@@ -7,7 +7,7 @@ A tiny macOS screenshot tool that hides your API keys before you share them. Wri
 - **Hides secrets for you.** API keys, tokens, passwords, URL credentials and emails are found with on-device text recognition and covered before you copy.
 - **Works with AI agents.** An MCP server lets them see your windows with the secrets already covered.
 - **Looks good.** Put the capture on your blurred wallpaper or a built-in gradient, with rounded corners and a shadow.
-- **Fast and small.** About 0.3 s for a 2880×1800 image, including text recognition, on an Apple Silicon Mac. The binary is 2.8 MB.
+- **Fast and small.** About 0.3 s for a 2880×1800 image, including text recognition, on an Apple Silicon Mac. The binary is 2.8 MB. See the [benchmarks](BENCHMARKS.md).
 - **Private.** It has no network code. A capture only leaves the app when you copy or save it, or when an agent you connected asks for one.
 
 ## The glass is fake, on purpose
