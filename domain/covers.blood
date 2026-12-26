@@ -1,0 +1,27 @@
+namespace bloodshot.domain
+
+/// The rectangles hidden in a capture. The user can add and remove them during the review.
+pub struct Covers {
+    pub rects: Vec<PixelRect>
+}
+
+priv fn PixelRect.contains(rect: PixelRect, x: f64, y: f64) -> bool {
+    x >= rect.left.to_u64().to_f64() && x < rect.right.to_u64().to_f64()
+        && y >= rect.top.to_u64().to_f64() && y < rect.bottom.to_u64().to_f64()
+}
+
+/// Uncovers whatever hides this point. Nothing changes when nothing does.
+pub fn Covers.remove_at(mut covers: Covers, x: f64, y: f64) {
+    let kept: Vec<PixelRect> = []
+    for rect in covers.rects {
+        if !rect.contains(x, y) { kept.push(rect) }
+    }
+    covers.rects = move kept
+}
+
+/// A copy of the capture with every rectangle under glass.
+pub fn Frame.covered(frame: Frame, covers: Covers) -> Frame {
+    let result = frame.clone()
+    for rect in covers.rects { result.cover(rect) }
+    result
+}

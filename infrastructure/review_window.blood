@@ -35,11 +35,11 @@ pub fn BackdropShelf.finish(shelf: BackdropShelf, move frame: bloodshot.domain.F
     frame.on_backdrop(shelf.presets[shelf.chosen.to_u64()])
 }
 
-/// Shows the redacted frame, sliding each pane over the original. Returns a `BS_PREVIEW_*`.
-pub fn preview(before: Vec<u8>, frame: bloodshot.domain.Frame, redactions: Vec<bloodshot.application.Redaction>, mut shelf: BackdropShelf) -> i32 needs { MacSys } {
+/// Shows `frame`, sliding the glass over the original, and lets the user mark it up.
+/// On return `frame` holds the final pixels. Returns the `BS_PREVIEW_*` the user chose.
+pub fn review_frame(mut frame: bloodshot.domain.Frame, original: bloodshot.domain.Frame, mut markup: bloodshot.domain.Markup, mut shelf: BackdropShelf) -> i32 needs { MacSys } {
     let marks: Vec<BsRect> = []
-    for redaction in redactions {
-        let rect = redaction.rect
+    for rect in markup.covers.rects {
         let left = rect.left.to_u64().to_f64()
         let top = rect.top.to_u64().to_f64()
         marks.push(BsRect { x: left, y: top, w: rect.right.to_u64().to_f64() - left, h: rect.bottom.to_u64().to_f64() - top })
@@ -53,5 +53,68 @@ pub fn preview(before: Vec<u8>, frame: bloodshot.domain.Frame, redactions: Vec<b
         margin: frame.card_margin(),
         radius: frame.card_radius(),
     }
-    MacSys.preview(before, frame.pixels, frame.width, frame.height, marks, strip.view_of(), layout, mut shelf.chosen)
+    if MacSys.review_open(original.pixels, frame.pixels, frame.width, frame.height, marks, strip.view_of(), layout, shelf.chosen, frame.stroke_width()) != 1 {
+        return BS_PREVIEW_DISCARD
+    }
+    let decision = BS_PREVIEW_MARK
+    while decision == BS_PREVIEW_MARK || decision == BS_PREVIEW_UNDO {
+        let mark = BsMark { from_x: 0.0, from_y: 0.0, to_x: 0.0, to_y: 0.0, tool: BS_TOOL_HIDE, number: 0 }
+        decision = MacSys.review_wait(mut mark)
+        if decision == BS_PREVIEW_MARK || decision == BS_PREVIEW_UNDO {
+            if decision == BS_PREVIEW_UNDO { markup.undo() } else { apply_mark(mut markup, mark, original) }
+            frame = marked_up(original, markup)
+            let _ = MacSys.review_update(frame.pixels, frame.width, frame.height, markup.covers.rects.len().to_u32())
+        }
+    }
+    shelf.chosen = MacSys.review_close()
+    decision
+}
+
+priv fn apply_mark(mut markup: bloodshot.domain.Markup, mark: BsMark, frame: bloodshot.domain.Frame) needs { MacSys } {
+    let from = bloodshot.domain.Point { x: mark.from_x, y: mark.from_y }
+    let to = bloodshot.domain.Point { x: mark.to_x, y: mark.to_y }
+    if mark.tool == BS_TOOL_ARROW {
+        markup.annotate(bloodshot.domain.Annotation.Arrow { from, to })
+    } else if mark.tool == BS_TOOL_BOX {
+        markup.annotate(bloodshot.domain.Annotation.Box { from, to })
+    } else if mark.tool == BS_TOOL_STEP {
+        markup.annotate(bloodshot.domain.Annotation.Step { at: from })
+    } else if mark.tool == BS_TOOL_TEXT {
+        markup.annotate(bloodshot.domain.Annotation.Text { at: from, text: typed_text() })
+    } else if from.x == to.x && from.y == to.y {
+        markup.uncover(from)
+    } else {
+        markup.hide(from, to, frame)
+    }
+}
+
+priv fn typed_text() -> str needs { MacSys } {
+    let none: Vec<u8> = []
+    let bytes: Vec<u8> = Vec.filled(MacSys.review_text(mut none), 0)
+    let _ = MacSys.review_text(mut bytes)
+    std.text.from_utf8_lossy(bytes)
+}
+
+/// The capture with its glass, and the annotations on top.
+priv fn marked_up(original: bloodshot.domain.Frame, markup: bloodshot.domain.Markup) -> bloodshot.domain.Frame needs { MacSys } {
+    let frame = original.covered(markup.covers)
+    let stroke = frame.stroke_width()
+    let steps: u32 = 0
+    for annotation in markup.annotations {
+        let text = ""
+        let mark = match annotation {
+            .Arrow { from, to } => BsMark { from_x: from.x, from_y: from.y, to_x: to.x, to_y: to.y, tool: BS_TOOL_ARROW, number: 0 },
+            .Box { from, to } => BsMark { from_x: from.x, from_y: from.y, to_x: to.x, to_y: to.y, tool: BS_TOOL_BOX, number: 0 },
+            .Step { at } => {
+                steps = steps + 1
+                BsMark { from_x: at.x, from_y: at.y, to_x: at.x, to_y: at.y, tool: BS_TOOL_STEP, number: steps }
+            }
+            .Text { at, text: written } => {
+                text.push(written)
+                BsMark { from_x: at.x, from_y: at.y, to_x: at.x, to_y: at.y, tool: BS_TOOL_TEXT, number: 0 }
+            }
+        }
+        let _ = MacSys.draw_mark(mut frame.pixels, frame.width, frame.height, mark, text, stroke)
+    }
+    frame
 }

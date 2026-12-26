@@ -1,0 +1,26 @@
+namespace bloodshot.domain
+
+test "removing a cover brings the original pixels back" {
+    let original = Frame.of(80, 60, Vec.filled(80 * 60 * 4, 90))?
+    let covers = Covers { rects: [
+        PixelRect { left: 10, top: 10, right: 30, bottom: 20 },
+        PixelRect { left: 10, top: 40, right: 30, bottom: 50 },
+    ] }
+    let inside = (15 * 80 + 20) * 4
+    assert original.covered(covers).pixels[inside] != 90
+    covers.remove_at(20.0, 15.0)
+    assert covers.rects.len() == 1
+    assert original.covered(covers).pixels[inside] == 90
+}
+
+test "a click outside every cover changes nothing" {
+    let covers = Covers { rects: [PixelRect { left: 10, top: 10, right: 30, bottom: 20 }] }
+    covers.remove_at(50.0, 50.0)
+    assert covers.rects.len() == 1
+}
+
+test "masks the secrets of a line and keeps the rest" {
+    let detector = SecretDetector.new()?
+    assert detector.mask("mail jane@example.com now") == "mail [hidden] now"
+    assert detector.mask("main.blood") == "main.blood"
+}

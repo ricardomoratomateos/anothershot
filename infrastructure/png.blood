@@ -8,3 +8,12 @@ pub fn decode_frame(bytes: [u8]) -> bloodshot.domain.Frame fails { image.Error, 
 pub fn encode_png(frame: bloodshot.domain.Frame) -> Vec<u8> fails { image.Error } {
     image.png_encode(image.Image { w: frame.width, h: frame.height, pixels: frame.pixels.clone() })?
 }
+
+/// As `encode_png`, scaled down when a side is longer than `longest`.
+pub fn encode_png_within(frame: bloodshot.domain.Frame, longest: u32) -> Vec<u8> fails { image.Error } {
+    let side = std.num.max(frame.width, frame.height).to_u64()
+    if side <= longest.to_u64() { return encode_png(frame)? }
+    let width = std.num.max(frame.width.to_u64() * longest.to_u64() / side, 1).to_u32()
+    let height = std.num.max(frame.height.to_u64() * longest.to_u64() / side, 1).to_u32()
+    image.png_encode(image.resize(image.Image { w: frame.width, h: frame.height, pixels: frame.pixels.clone() }, width, height)?)?
+}

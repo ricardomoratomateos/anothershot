@@ -4,6 +4,26 @@ namespace bloodshot.infrastructure
 pub const BS_PREVIEW_DISCARD: i32 = 0
 pub const BS_PREVIEW_COPY: i32 = 1
 pub const BS_PREVIEW_SAVE: i32 = 2
+pub const BS_PREVIEW_COPY_TEXT: i32 = 3
+pub const BS_PREVIEW_PIN: i32 = 4
+pub const BS_PREVIEW_MARK: i32 = 5
+pub const BS_PREVIEW_UNDO: i32 = 6
+
+pub const BS_TOOL_HIDE: i32 = 0
+pub const BS_TOOL_ARROW: i32 = 1
+pub const BS_TOOL_BOX: i32 = 2
+pub const BS_TOOL_STEP: i32 = 3
+pub const BS_TOOL_TEXT: i32 = 4
+
+@repr(C) @derive(Copy)
+pub struct BsMark {
+    pub from_x: f64
+    pub from_y: f64
+    pub to_x: f64
+    pub to_y: f64
+    pub tool: i32
+    pub number: u32
+}
 
 @repr(C) @derive(Copy)
 pub struct BsRect {
@@ -42,6 +62,15 @@ pub extern service MacSys {
     fn ocr_line_copy(ocr: u64, line: u32, mut out: [u8]) -> u64 = "bs_ocr_line_copy"
     fn ocr_range_rect(ocr: u64, line: u32, start: u64, end: u64, mut out: BsRect) -> i32 = "bs_ocr_range_rect"
     fn ocr_free(ocr: u64) = "bs_ocr_free"
-    fn preview(before: [u8], after: [u8], width: u32, height: u32, marks: [BsRect], backdrop_rgba: [u8], backdrops: BsBackdrops, mut backdrop: i32) -> i32 = "bs_preview"
+    fn review_open(before: [u8], after: [u8], width: u32, height: u32, marks: [BsRect], backdrop_rgba: [u8], backdrops: BsBackdrops, backdrop: i32, stroke: f64) -> i32 = "bs_review_open"
+    fn review_wait(mut mark: BsMark) -> i32 = "bs_review_wait"
+    fn review_text(mut out: [u8]) -> u64 = "bs_review_text"
+    fn draw_mark(mut rgba: [u8], width: u32, height: u32, mark: BsMark, text: [u8], stroke: f64) -> i32 = "bs_draw_mark"
+    fn review_update(after: [u8], width: u32, height: u32, hidden_count: u32) -> i32 = "bs_review_update"
+    fn review_close() -> i32 = "bs_review_close"
+    fn pin_image(rgba: [u8], width: u32, height: u32) -> i32 = "bs_pin_image"
+    fn window_list(mut out: [u8]) -> u64 = "bs_window_list"
+    fn flash_notice(text: [u8]) = "bs_flash_notice"
+    fn clipboard_write_text(text: [u8]) -> i32 = "bs_clipboard_write_text"
     fn clipboard_write_png(png: [u8]) -> i32 = "bs_clipboard_write_png"
 }

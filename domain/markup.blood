@@ -1,0 +1,79 @@
+namespace bloodshot.domain
+
+/// A position in capture pixels, from the top left.
+@derive(Copy)
+pub struct Point {
+    pub x: f64
+    pub y: f64
+}
+
+pub enum Annotation {
+    Arrow { from: Point, to: Point }
+    Box { from: Point, to: Point }
+    /// Steps have no number of their own: their order gives it.
+    Step { at: Point }
+    Text { at: Point, text: str }
+}
+
+priv struct Snapshot {
+    rects: Vec<PixelRect>
+    annotations: Vec<Annotation>
+}
+
+/// Everything the user adds to a capture during the review. Every change can be undone.
+pub struct Markup {
+    pub covers: Covers
+    pub annotations: Vec<Annotation>
+    priv past: Vec<Snapshot>
+}
+
+pub fn Markup.new(move rects: Vec<PixelRect>) -> Markup {
+    Markup { covers: Covers { rects }, annotations: [], past: [] }
+}
+
+priv fn Markup.remember(mut markup: Markup) {
+    markup.past.push(Snapshot { rects: markup.covers.rects.clone(), annotations: markup.annotations.clone() })
+}
+
+/// Hides the area between two corners.
+pub fn Markup.hide(mut markup: Markup, from: Point, to: Point, frame: Frame) {
+    let box = BoundingBox {
+        x: std.num.min(from.x, to.x),
+        y: std.num.min(from.y, to.y),
+        w: (to.x - from.x).abs(),
+        h: (to.y - from.y).abs(),
+    }
+    if PixelRect.covering(box, frame.width, frame.height) is .Some(rect) {
+        markup.remember()
+        markup.covers.rects.push(rect)
+    }
+}
+
+pub fn Markup.uncover(mut markup: Markup, at: Point) {
+    let covers = Covers { rects: markup.covers.rects.clone() }
+    covers.remove_at(at.x, at.y)
+    if covers.rects.len() == markup.covers.rects.len() { return }
+    markup.remember()
+    markup.covers = move covers
+}
+
+pub fn Markup.annotate(mut markup: Markup, move annotation: Annotation) {
+    markup.remember()
+    markup.annotations.push(annotation)
+}
+
+/// Takes back the last change, if there is one.
+pub fn Markup.undo(mut markup: Markup) {
+    try {
+        let last = markup.past.pop()?
+        markup.covers.rects = last.rects.clone()
+        markup.annotations = last.annotations.clone()
+    } catch {
+        std.NotFound { .. } => { return }
+    }
+}
+
+/// Line width for annotations, so that they look the same on small and large captures.
+pub fn Frame.stroke_width(frame: Frame) -> f64 {
+    std.f64.clamp(std.num.max(frame.width, frame.height).to_u64().to_f64() / 260.0, 6.0, 11.0)
+}

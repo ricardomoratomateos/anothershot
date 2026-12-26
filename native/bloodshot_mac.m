@@ -637,10 +637,10 @@ static uint64_t BSStoreCapture(id image) {
     return BSStore([[BSImage alloc] initWithCGImage:(__bridge CGImageRef)image]);
 }
 
-static SCShareableContent *BSShareableContent(NSDate *deadline) {
+static SCShareableContent *BSShareableContent(BOOL onScreenOnly, NSDate *deadline) {
     return BSAwait(deadline, ^(BSFinish finish) {
       [SCShareableContent getShareableContentExcludingDesktopWindows:NO
-                                                 onScreenWindowsOnly:YES
+                                                 onScreenWindowsOnly:onScreenOnly
                                                    completionHandler:^(SCShareableContent *content, NSError *error) {
                                                      finish(content, error);
                                                    }];
@@ -693,7 +693,7 @@ uint64_t bs_capture_wallpaper(uint32_t width, uint32_t height) {
         const CGRect bounds = CGDisplayBounds(displayID);
         NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:1.0];  // a nicety: never keep the user waiting
         SCWindow *wallpaper = nil;
-        for (SCWindow *window in BSShareableContent(deadline).windows) {
+        for (SCWindow *window in BSShareableContent(YES, deadline).windows) {
             if ([window.title hasPrefix:@"Wallpaper"] && CGRectEqualToRect(window.frame, bounds)) wallpaper = window;
         }
         if (!wallpaper) return 0;
@@ -730,7 +730,7 @@ uint64_t bs_capture_window(uint32_t window_id) {
         [NSApplication sharedApplication];
         NSDate *deadline = BSCaptureDeadline();
         SCWindow *target = nil;
-        for (SCWindow *window in BSShareableContent(deadline).windows) {
+        for (SCWindow *window in BSShareableContent(NO, deadline).windows) {
             if (window.windowID == window_id) target = window;
         }
         if (!target) return BSStoreCapture(nil);
@@ -751,7 +751,7 @@ uint64_t bs_capture_screen(void) {
         const CGDirectDisplayID displayID = [screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
 
         NSDate *deadline = BSCaptureDeadline();
-        SCShareableContent *content = BSShareableContent(deadline);
+        SCShareableContent *content = BSShareableContent(YES, deadline);
         SCDisplay *display = nil;
         for (SCDisplay *candidate in content.displays) {
             if (candidate.displayID == displayID) display = candidate;
@@ -918,9 +918,156 @@ void bs_ocr_free(uint64_t ocr) {
 
 #pragma mark - Preview
 
-@interface BSPreviewWindow : NSWindow <NSWindowDelegate>
+// Annotations are red with a soft shadow, so that they stand out on light and dark captures.
+static CGColorRef BSInk(void) {
+    static CGColorRef ink = NULL;
+    if (!ink) ink = CGColorCreateSRGB(0.98, 0.20, 0.22, 1);
+    return ink;
+}
+
+// A solid arrow that widens from the tail to the head.
+static CGPathRef BSArrowPath(CGPoint from, CGPoint to, CGFloat stroke) CF_RETURNS_RETAINED {
+    const CGFloat length = MAX(1, hypot(to.x - from.x, to.y - from.y));
+    const CGFloat head = MIN(stroke * 5, length * 0.6);
+    const CGFloat ux = (to.x - from.x) / length, uy = (to.y - from.y) / length;
+    CGPoint (^at)(CGFloat, CGFloat) = ^(CGFloat along, CGFloat side) {
+      return CGPointMake(from.x + ux * along - uy * side, from.y + uy * along + ux * side);
+    };
+    const CGPoint points[7] = {at(0, stroke * 0.25),
+                               at(length - head * 0.85, stroke * 0.7),
+                               at(length - head, head * 0.5),
+                               at(length, 0),
+                               at(length - head, -head * 0.5),
+                               at(length - head * 0.85, -stroke * 0.7),
+                               at(0, -stroke * 0.25)};
+    CGMutablePathRef path = CGPathCreateMutable();
+    CGPathAddLines(path, NULL, points, 7);
+    CGPathCloseSubpath(path);
+    return path;
+}
+
+static CGPathRef BSBoxPath(CGPoint from, CGPoint to, CGFloat stroke) CF_RETURNS_RETAINED {
+    const CGRect rect = CGRectMake(MIN(from.x, to.x), MIN(from.y, to.y), fabs(to.x - from.x), fabs(to.y - from.y));
+    const CGFloat radius = MIN(stroke * 2, MIN(rect.size.width, rect.size.height) / 2);
+    return CGPathCreateWithRoundedRect(rect, radius, radius, NULL);
+}
+
+static NSFont *BSNoteFont(CGFloat stroke) {
+    NSFont *font = [NSFont systemFontOfSize:stroke * 4.5 weight:NSFontWeightSemibold];
+    NSFontDescriptor *rounded = [font.fontDescriptor fontDescriptorWithDesign:NSFontDescriptorSystemDesignRounded];
+    return (rounded ? [NSFont fontWithDescriptor:rounded size:font.pointSize] : nil) ?: font;
+}
+
+static NSSize BSNotePadding(CGFloat stroke) {
+    return NSMakeSize(stroke * 2, stroke * 0.9);
+}
+
+// Puts a premultiplied layer over straight RGBA pixels. Both have a top-left origin.
+static void BSComposite(uint8_t *rgba, uint32_t width, const uint8_t *layer, size_t row_bytes, CGRect area) {
+    const size_t left = (size_t)area.origin.x, top = (size_t)area.origin.y;
+    for (size_t y = 0; y < (size_t)area.size.height; y++) {
+        const uint8_t *over = layer + y * row_bytes;
+        uint8_t *under = rgba + ((top + y) * width + left) * 4;
+        for (size_t x = 0; x < (size_t)area.size.width; x++, over += 4, under += 4) {
+            if (over[3] == 0) continue;
+            const double keep = under[3] / 255.0 * (255 - over[3]) / 255.0;
+            const double alpha = over[3] / 255.0 + keep;
+            for (int c = 0; c < 3; c++) under[c] = (uint8_t)MIN(255, lround((over[c] + under[c] * keep) / alpha));
+            under[3] = (uint8_t)MIN(255, lround(alpha * 255));
+        }
+    }
+}
+
+int32_t bs_draw_mark(uint8_t *rgba, size_t len, uint32_t width, uint32_t height, const BsMark *mark,
+                     const uint8_t *text, size_t text_len, double stroke) {
+    if (!BSValidPixels(rgba, len, width, height) || !mark || !(stroke > 0)) return 0;
+    @autoreleasepool {
+        const CGPoint from = CGPointMake(mark->from_x, mark->from_y);
+        const CGPoint to = CGPointMake(mark->to_x, mark->to_y);
+        NSString *words = @"";
+        if (mark->tool == BS_TOOL_STEP) words = [NSString stringWithFormat:@"%u", mark->number];
+        if (mark->tool == BS_TOOL_TEXT && text_len > 0) {
+            words = [[NSString alloc] initWithBytes:text length:text_len encoding:NSUTF8StringEncoding];
+        }
+        if (!words) return 0;
+        NSAttributedString *note = [[NSAttributedString alloc]
+            initWithString:words
+                attributes:@{NSFontAttributeName : BSNoteFont(stroke), NSForegroundColorAttributeName : NSColor.whiteColor}];
+        const NSSize size = note.size;
+
+        CGPathRef path = NULL;
+        if (mark->tool == BS_TOOL_ARROW) {
+            path = BSArrowPath(from, to, stroke);
+        } else if (mark->tool == BS_TOOL_BOX) {
+            path = BSBoxPath(from, to, stroke);
+        } else if (mark->tool == BS_TOOL_STEP) {
+            const CGFloat radius = MAX(size.height, size.width + stroke * 2) / 2 + stroke * 0.4;
+            path = CGPathCreateWithEllipseInRect(CGRectMake(from.x - radius, from.y - radius, radius * 2, radius * 2), NULL);
+        } else if (mark->tool == BS_TOOL_TEXT) {
+            const NSSize pad = BSNotePadding(stroke);
+            path = CGPathCreateWithRoundedRect(CGRectMake(from.x, from.y, size.width + pad.width * 2, size.height + pad.height * 2),
+                                               stroke * 1.6, stroke * 1.6, NULL);
+        } else {
+            return 0;
+        }
+        const CGRect shape = CGPathGetBoundingBox(path);
+        const CGRect area = CGRectIntersection(CGRectIntegral(CGRectInset(shape, -stroke * 4, -stroke * 4)),
+                                               CGRectMake(0, 0, width, height));
+        if (CGRectIsEmpty(area)) {
+            CGPathRelease(path);
+            return 1;
+        }
+        CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGContextRef context = CGBitmapContextCreate(NULL, (size_t)area.size.width, (size_t)area.size.height, 8, 0, space,
+                                                     (CGBitmapInfo)kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+        CGColorSpaceRelease(space);
+        if (!context) {
+            CGPathRelease(path);
+            return 0;
+        }
+        CGContextTranslateCTM(context, 0, area.size.height);
+        CGContextScaleCTM(context, 1, -1);
+        CGContextTranslateCTM(context, -area.origin.x, -area.origin.y);
+        CGColorRef shade = CGColorCreateSRGB(0, 0, 0, 0.4);
+        CGContextSaveGState(context);
+        CGContextSetShadowWithColor(context, CGSizeMake(0, -stroke * 0.4), stroke * 1.4, shade);
+        CGColorRelease(shade);
+        CGContextAddPath(context, path);
+        CGPathRelease(path);
+        if (mark->tool == BS_TOOL_BOX) {
+            CGContextSetStrokeColorWithColor(context, BSInk());
+            CGContextSetLineWidth(context, stroke);
+            CGContextStrokePath(context);
+        } else {
+            CGContextSetFillColorWithColor(context, BSInk());
+            CGContextFillPath(context);
+        }
+        CGContextRestoreGState(context);
+        if (words.length > 0) {
+            [NSGraphicsContext saveGraphicsState];
+            NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithCGContext:context flipped:YES];
+            [note drawAtPoint:NSMakePoint(CGRectGetMidX(shape) - size.width / 2, CGRectGetMidY(shape) - size.height / 2)];
+            [NSGraphicsContext restoreGraphicsState];
+        }
+        BSComposite(rgba, width, CGBitmapContextGetData(context), CGBitmapContextGetBytesPerRow(context), area);
+        CGContextRelease(context);
+        return 1;
+    }
+}
+
+@interface BSPreviewWindow : NSWindow <NSWindowDelegate, NSTextFieldDelegate>
 @property(nonatomic) int32_t decision;
 @property(nonatomic) BOOL done;
+@property(nonatomic) BsMark mark;
+@property(nonatomic) int32_t queued;    // decided while a text was open: delivered after its mark. -1 = none
+@property(nonatomic) CGFloat stroke;    // image pixels
+@property(nonatomic) CGFloat pointsPerPixel;
+@property(nonatomic, strong) NSSegmentedControl *tools;
+@property(nonatomic, strong) NSTextField *note;  // the text being typed
+@property(nonatomic) CGPoint notePoint;          // image pixels
+@property(nonatomic, copy) NSString *noteText;
+@property(nonatomic, strong) CALayer *picture;
+@property(nonatomic, strong) NSTextField *label;
 @property(nonatomic) int32_t backdrop;  // -1 = none
 @property(nonatomic, copy) NSArray *backdropImages;
 @property(nonatomic, strong) CALayer *card;
@@ -930,18 +1077,90 @@ void bs_ocr_free(uint64_t ocr) {
 - (void)finish:(int32_t)decision;
 - (void)copyCapture:(id)sender;
 - (void)saveCapture:(id)sender;
+- (void)copyText:(id)sender;
+- (void)pinCapture:(id)sender;
 - (void)discardCapture:(id)sender;
+- (void)undoMark:(id)sender;
+- (void)openNoteIn:(NSView *)view at:(NSPoint)point;
+- (void)closeNote:(BOOL)keep;
 @end
+
+static NSString *const BSToolKeys = @"harnt";  // in BS_TOOL_* order
 
 @implementation BSPreviewWindow
 - (BOOL)canBecomeKeyWindow {
     return YES;
 }
 - (void)finish:(int32_t)decision {
+    if (self.note) {
+        const BOOL keep = decision != BS_PREVIEW_DISCARD;
+        [self closeNote:keep];
+        if (self.done) {  // the text goes first
+            if (decision != BS_PREVIEW_MARK) self.queued = decision;
+            return;
+        }
+    }
     if (self.done) return;
     self.decision = decision;
     self.done = YES;
     BSWake();
+}
+- (void)undoMark:(id)sender {
+    (void)sender;
+    if (self.note) {
+        [self closeNote:NO];
+    } else {
+        [self finish:BS_PREVIEW_UNDO];
+    }
+}
+- (void)openNoteIn:(NSView *)view at:(NSPoint)point {
+    const CGFloat stroke = self.stroke * self.pointsPerPixel;
+    const NSSize pad = BSNotePadding(stroke);
+    NSTextField *note = [NSTextField textFieldWithString:@""];
+    note.font = BSNoteFont(stroke);
+    note.textColor = NSColor.whiteColor;
+    note.bezeled = NO;
+    note.drawsBackground = NO;
+    note.focusRingType = NSFocusRingTypeNone;
+    note.wantsLayer = YES;
+    note.layer.backgroundColor = BSInk();
+    note.layer.cornerRadius = stroke * 1.6;
+    note.delegate = self;
+    const CGFloat height = MAX(note.fittingSize.height, ceil(note.font.boundingRectForFont.size.height));
+    const CGFloat width = MIN(MAX(140, stroke * 40), view.bounds.size.width);
+    const CGFloat x = MIN(point.x, view.bounds.size.width - width);
+    note.frame = NSMakeRect(MAX(0, x), point.y - height, width, height);
+    self.notePoint = CGPointMake((point.x - pad.width) / self.pointsPerPixel,
+                                 (view.bounds.size.height - point.y) / self.pointsPerPixel);
+    [view addSubview:note];
+    self.note = note;
+    [self makeFirstResponder:note];
+}
+- (void)closeNote:(BOOL)keep {
+    NSTextField *note = self.note;
+    if (!note) return;
+    self.note = nil;  // first: resigning calls back
+    NSString *text = [note.currentEditor.string ?: note.stringValue
+        stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    [self makeFirstResponder:nil];
+    [note removeFromSuperview];
+    if (!keep || text.length == 0) return;
+    self.noteText = text;
+    self.mark = (BsMark){self.notePoint.x, self.notePoint.y, self.notePoint.x, self.notePoint.y, BS_TOOL_TEXT, 0};
+    [self finish:BS_PREVIEW_MARK];
+}
+- (BOOL)control:(NSControl *)control textView:(NSTextView *)textView doCommandBySelector:(SEL)command {
+    (void)control;
+    (void)textView;
+    if (command == @selector(insertNewline:)) {
+        [self closeNote:YES];
+        return YES;
+    }
+    if (command == @selector(cancelOperation:)) {
+        [self closeNote:NO];
+        return YES;
+    }
+    return NO;
 }
 - (void)showBackdrop:(int32_t)index {
     self.backdrop = index;
@@ -963,6 +1182,14 @@ void bs_ocr_free(uint64_t ocr) {
     (void)sender;
     [self finish:BS_PREVIEW_SAVE];
 }
+- (void)copyText:(id)sender {
+    (void)sender;
+    [self finish:BS_PREVIEW_COPY_TEXT];
+}
+- (void)pinCapture:(id)sender {
+    (void)sender;
+    [self finish:BS_PREVIEW_PIN];
+}
 - (void)discardCapture:(id)sender {
     (void)sender;
     [self finish:BS_PREVIEW_DISCARD];
@@ -973,12 +1200,32 @@ void bs_ocr_free(uint64_t ocr) {
                                NSEventModifierFlagControl | NSEventModifierFlagShift);
     if (modifiers == NSEventModifierFlagCommand) {
         NSString *key = event.charactersIgnoringModifiers.lowercaseString;
+        if (self.note) {  // no Edit menu, so the text needs these from here
+            NSDictionary<NSString *, NSString *> *edits =
+                @{@"c" : @"copy:", @"v" : @"paste:", @"x" : @"cut:", @"a" : @"selectAll:"};
+            if (edits[key]) {
+                [self.firstResponder tryToPerform:NSSelectorFromString(edits[key]) with:self];
+                return YES;
+            }
+        }
+        if ([key isEqualToString:@"z"]) {
+            [self undoMark:nil];
+            return YES;
+        }
         if ([key isEqualToString:@"c"]) {
             [self finish:BS_PREVIEW_COPY];
             return YES;
         }
         if ([key isEqualToString:@"s"]) {
             [self finish:BS_PREVIEW_SAVE];
+            return YES;
+        }
+        if ([key isEqualToString:@"t"]) {
+            [self finish:BS_PREVIEW_COPY_TEXT];
+            return YES;
+        }
+        if ([key isEqualToString:@"p"]) {
+            [self finish:BS_PREVIEW_PIN];
             return YES;
         }
         if ([key isEqualToString:@"w"]) {
@@ -997,6 +1244,9 @@ void bs_ocr_free(uint64_t ocr) {
         const int32_t options = (int32_t)self.backdropImages.count + 1;
         const int32_t step = event.keyCode == kVK_RightArrow ? 1 : options - 1;
         [self showBackdrop:(self.backdrop + 1 + step) % options - 1];
+    } else if ([BSToolKeys containsString:event.charactersIgnoringModifiers.lowercaseString]) {
+        self.tools.selectedSegment =
+            (NSInteger)[BSToolKeys rangeOfString:event.charactersIgnoringModifiers.lowercaseString].location;
     } else {
         [super keyDown:event];
     }
@@ -1012,7 +1262,7 @@ void bs_ocr_free(uint64_t ocr) {
 @end
 
 static NSString *BSHiddenLabel(uint32_t count) {
-    if (count == 0) return @"No secrets found. Check before sharing.";
+    if (count == 0) return @"No secrets hidden";
     return [NSString stringWithFormat:@"%u %@ hidden", count, count == 1 ? @"secret" : @"secrets"];
 }
 
@@ -1020,6 +1270,82 @@ static NSButton *BSButton(NSString *title, NSString *key, NSEventModifierFlags m
     NSButton *button = [NSButton buttonWithTitle:title target:target action:action];
     button.keyEquivalent = key;
     button.keyEquivalentModifierMask = modifiers;
+    button.controlSize = NSControlSizeLarge;
+    if (@available(macOS 26.0, *)) button.bezelStyle = NSBezelStyleGlass;
+    [button sizeToFit];
+    return button;
+}
+
+// Holds the capture and turns clicks and drags into marks for the chosen tool.
+@interface BSPictureView : NSView
+@property(nonatomic, weak) BSPreviewWindow *owner;
+@property(nonatomic) NSPoint anchor;
+@property(nonatomic, strong) CAShapeLayer *band;  // what the drag will leave
+@end
+
+@implementation BSPictureView
+- (BOOL)mouseDownCanMoveWindow {
+    return NO;
+}
+- (void)resetCursorRects {
+    [self addCursorRect:self.bounds cursor:NSCursor.crosshairCursor];
+}
+- (NSPoint)pointOf:(NSEvent *)event {
+    const NSPoint at = [self convertPoint:event.locationInWindow fromView:nil];
+    return NSMakePoint(MIN(MAX(at.x, 0), self.bounds.size.width), MIN(MAX(at.y, 0), self.bounds.size.height));
+}
+- (void)mouseDown:(NSEvent *)event {
+    if (self.owner.note) {  // a click outside the text keeps it
+        [self.owner closeNote:YES];
+        return;
+    }
+    const NSInteger tool = self.owner.tools.selectedSegment;
+    self.anchor = [self pointOf:event];
+    if (tool == BS_TOOL_TEXT) {
+        [self.owner openNoteIn:self at:self.anchor];
+        return;
+    }
+    self.band = [CAShapeLayer layer];
+    self.band.lineWidth = tool == BS_TOOL_BOX ? self.owner.stroke * self.owner.pointsPerPixel : 1;
+    self.band.fillColor = tool == BS_TOOL_ARROW ? BSInk() : NULL;
+    self.band.strokeColor = tool == BS_TOOL_BOX ? BSInk() : NULL;
+    if (tool == BS_TOOL_HIDE) {
+        self.band.fillColor = [NSColor colorWithWhite:1 alpha:0.22].CGColor;
+        self.band.strokeColor = [NSColor colorWithWhite:1 alpha:0.7].CGColor;
+    }
+    [self.layer addSublayer:self.band];
+}
+- (void)mouseDragged:(NSEvent *)event {
+    const NSInteger tool = self.owner.tools.selectedSegment;
+    if (!self.band || tool == BS_TOOL_STEP) return;
+    const CGFloat stroke = self.owner.stroke * self.owner.pointsPerPixel;
+    CGPathRef path = tool == BS_TOOL_ARROW ? BSArrowPath(self.anchor, [self pointOf:event], stroke)
+                                           : BSBoxPath(self.anchor, [self pointOf:event], stroke);
+    self.band.path = path;
+    CGPathRelease(path);
+}
+- (void)mouseUp:(NSEvent *)event {
+    if (!self.band) return;
+    [self.band removeFromSuperlayer];
+    self.band = nil;
+    const int32_t tool = (int32_t)self.owner.tools.selectedSegment;
+    NSPoint from = self.anchor;
+    NSPoint to = [self pointOf:event];
+    const CGFloat across = fabs(to.x - from.x), down = fabs(to.y - from.y);
+    if (tool == BS_TOOL_ARROW && hypot(across, down) < 8) return;
+    if (tool == BS_TOOL_BOX && (across < 4 || down < 4)) return;
+    if (tool == BS_TOOL_HIDE && (across < 4 || down < 4)) to = from;
+    if (tool == BS_TOOL_STEP) from = to;
+    const CGFloat k = self.owner.pointsPerPixel, height = self.bounds.size.height;
+    self.owner.mark = (BsMark){from.x / k, (height - from.y) / k, to.x / k, (height - to.y) / k, tool, 0};
+    [self.owner finish:BS_PREVIEW_MARK];
+}
+@end
+
+static NSButton *BSIconButton(NSString *symbol, NSString *help, id target, SEL action) {
+    NSImage *icon = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:help];
+    NSButton *button = [NSButton buttonWithImage:icon target:target action:action];
+    button.toolTip = help;
     button.controlSize = NSControlSizeLarge;
     if (@available(macOS 26.0, *)) button.bezelStyle = NSBezelStyleGlass;
     [button sizeToFit];
@@ -1098,11 +1424,11 @@ static void BSAnimateMarks(CALayer *picture, CGImageRef after, const BsRect *mar
 }
 
 // Builds the window without showing it. `visible` is the usable area of the target screen.
-static BSPreviewWindow *BSCreatePreview(CGImageRef image, uint32_t hidden, NSRect visible, CGFloat scale,
+static BSPreviewWindow *BSCreatePreview(CGImageRef image, uint32_t hidden, NSRect visible, CGFloat scale, CGFloat stroke,
                                         NSArray *backdropImages, const BsBackdrops *backdrops,
                                         CALayer **outPicture) {
     const CGFloat padding = 24;
-    const CGFloat titleBar = 16;
+    const CGFloat titleBar = 40;  // close button and tools
     const CGFloat barHeight = 64;
     const CGFloat margin = 20;
     const CGFloat gap = 8;
@@ -1112,6 +1438,8 @@ static BSPreviewWindow *BSCreatePreview(CGImageRef image, uint32_t hidden, NSRec
     label.textColor = hidden == 0 ? NSColor.systemOrangeColor : NSColor.labelColor;
     label.lineBreakMode = NSLineBreakByTruncatingTail;
     [label sizeToFit];
+    // Room for any later count.
+    [label setFrameSize:NSMakeSize(label.frame.size.width + 24, label.frame.size.height)];
 
     BSPreviewWindow *window = [[BSPreviewWindow alloc]
         initWithContentRect:NSMakeRect(0, 0, 100, 100)
@@ -1123,8 +1451,10 @@ static BSPreviewWindow *BSCreatePreview(CGImageRef image, uint32_t hidden, NSRec
     NSButton *discard = BSButton(@"Discard esc", @"\033", 0, window, @selector(discardCapture:));
     NSButton *save = BSButton(@"Save ⌘S", @"s", NSEventModifierFlagCommand, window, @selector(saveCapture:));
     NSButton *copy = BSButton(@"Copy ↩", @"\r", 0, window, @selector(copyCapture:));
-    NSArray<NSButton *> *buttons = @[ discard, save, copy ];  // right to left: copy is outermost
-    CGFloat buttonsWidth = gap * 2;
+    NSButton *text = BSIconButton(@"text.viewfinder", @"Copy text (⌘T)", window, @selector(copyText:));
+    NSButton *pin = BSIconButton(@"pin", @"Pin on screen (⌘P)", window, @selector(pinCapture:));
+    NSArray<NSButton *> *buttons = @[ text, pin, discard, save, copy ];  // copy is outermost
+    CGFloat buttonsWidth = gap * (buttons.count - 1);
     for (NSButton *button in buttons) buttonsWidth += button.frame.size.width;
 
     NSMutableArray<NSButton *> *swatches = [NSMutableArray arrayWithObject:BSSwatch(nil, -1, window)];
@@ -1132,7 +1462,7 @@ static BSPreviewWindow *BSCreatePreview(CGImageRef image, uint32_t hidden, NSRec
         [swatches addObject:BSSwatch(backdropImages[i], (int32_t)i, window)];
     }
     const CGFloat swatchesWidth = swatches.count * 32.0 - 8;
-    const CGFloat minWidth = margin * 2 + label.frame.size.width + 24 + swatchesWidth + 24 + buttonsWidth;
+    const CGFloat minWidth = margin * 2 + label.frame.size.width + swatchesWidth + 24 + buttonsWidth;
     const CGFloat maxWidth = visible.size.width * 0.8 - padding * 2;
     const CGFloat maxHeight = visible.size.height * 0.8 - padding * 2 - barHeight - titleBar;
     const CGFloat pointsWide = (CGImageGetWidth(image) + backdrops->margin * 2.0) / scale;
@@ -1182,7 +1512,11 @@ static BSPreviewWindow *BSCreatePreview(CGImageRef image, uint32_t hidden, NSRec
     window.card = card;
     window.backdropImages = backdropImages;
     window.swatches = swatches;
-    NSView *shadow = [[NSView alloc] initWithFrame:imageFrame];
+    BSPictureView *shadow = [[BSPictureView alloc] initWithFrame:imageFrame];
+    shadow.owner = window;
+    window.pointsPerPixel = pixel;
+    window.stroke = stroke;
+    window.queued = -1;
     CALayer *shadowLayer = [CALayer layer];
     shadow.layer = shadowLayer;  // layer-hosting: assigned before wantsLayer
     shadow.wantsLayer = YES;
@@ -1203,12 +1537,14 @@ static BSPreviewWindow *BSCreatePreview(CGImageRef image, uint32_t hidden, NSRec
     picture.masksToBounds = YES;
     [shadowLayer addSublayer:picture];
     *outPicture = picture;
+    window.picture = picture;
+    window.label = label;
     [root addSubview:shadow];
 
     [label setFrameOrigin:NSMakePoint(margin, floor((barHeight - label.frame.size.height) / 2))];
     [root addSubview:label];
 
-    CGFloat left = NSMaxX(label.frame) + 24;
+    CGFloat left = NSMaxX(label.frame);
     for (NSButton *swatch in swatches) {
         [swatch setFrameOrigin:NSMakePoint(left, floor((barHeight - 24) / 2))];
         [root addSubview:swatch];
@@ -1223,49 +1559,79 @@ static BSPreviewWindow *BSCreatePreview(CGImageRef image, uint32_t hidden, NSRec
         [root addSubview:button];
         right -= gap;
     }
+    NSArray<NSArray<NSString *> *> *kinds = @[
+        @[ @"eye.slash", @"Hide: drag to cover, click a pane to remove it (H)" ],
+        @[ @"arrow.up.right", @"Arrow (A)" ],
+        @[ @"rectangle", @"Rectangle (R)" ],
+        @[ @"1.circle", @"Numbered step (N)" ],
+        @[ @"textformat", @"Text (T)" ],
+    ];
+    NSSegmentedControl *tools = [[NSSegmentedControl alloc] init];
+    tools.segmentCount = (NSInteger)kinds.count;
+    tools.trackingMode = NSSegmentSwitchTrackingSelectOne;
+    tools.controlSize = NSControlSizeLarge;
+    tools.refusesFirstResponder = YES;
+    for (NSInteger i = 0; i < tools.segmentCount; i++) {
+        NSArray<NSString *> *kind = kinds[(NSUInteger)i];
+        [tools setImage:[NSImage imageWithSystemSymbolName:kind[0] accessibilityDescription:kind[1]] forSegment:i];
+        [tools setToolTip:kind[1] forSegment:i];
+        [tools setWidth:38 forSegment:i];
+    }
+    tools.selectedSegment = BS_TOOL_HIDE;
+    [tools sizeToFit];
+    NSButton *undo = BSIconButton(@"arrow.uturn.backward", @"Undo (⌘Z)", window, @selector(undoMark:));
+    undo.refusesFirstResponder = YES;
+    const CGFloat toolsY = content.height - 12 - tools.frame.size.height;
+    const CGFloat toolsX = floor((content.width - tools.frame.size.width - gap - undo.frame.size.width) / 2);
+    [tools setFrameOrigin:NSMakePoint(toolsX, toolsY)];
+    [undo setFrameOrigin:NSMakePoint(NSMaxX(tools.frame) + gap,
+                                     floor(NSMidY(tools.frame) - undo.frame.size.height / 2))];
+    [root addSubview:tools];
+    [root addSubview:undo];
+    window.tools = tools;
     window.contentView = root;
     window.defaultButtonCell = copy.cell;
     return window;
 }
 
-int32_t bs_preview(const uint8_t *before, size_t before_len, const uint8_t *after, size_t after_len,
-                   uint32_t width, uint32_t height, const BsRect *marks, size_t mark_count,
-                   const uint8_t *backdrop_rgba, size_t backdrop_len, const BsBackdrops *backdrops, int32_t *backdrop) {
-    if (!BSValidPixels(before, before_len, width, height)) return BS_PREVIEW_DISCARD;
-    if (!BSValidPixels(after, after_len, width, height)) return BS_PREVIEW_DISCARD;
-    if (!marks && mark_count > 0) return BS_PREVIEW_DISCARD;
-    if (!backdrop_rgba || !backdrops || !backdrop) return BS_PREVIEW_DISCARD;
+static BSPreviewWindow *BSReview = nil;
+
+int32_t bs_review_open(const uint8_t *before, size_t before_len, const uint8_t *after, size_t after_len,
+                       uint32_t width, uint32_t height, const BsRect *marks, size_t mark_count,
+                       const uint8_t *backdrop_rgba, size_t backdrop_len, const BsBackdrops *backdrops,
+                       int32_t backdrop, double stroke) {
+    if (BSReview || !(stroke > 0)) return 0;
+    if (!BSValidPixels(before, before_len, width, height)) return 0;
+    if (!BSValidPixels(after, after_len, width, height)) return 0;
+    if (!marks && mark_count > 0) return 0;
+    if (!backdrop_rgba || !backdrops) return 0;
     const size_t each = (size_t)backdrops->width * backdrops->height * 4;
-    if (each == 0 || backdrop_len != each * backdrops->count) return BS_PREVIEW_DISCARD;
-    if (*backdrop < -1 || *backdrop >= (int32_t)backdrops->count) *backdrop = -1;
+    if (each == 0 || backdrop_len != each * backdrops->count) return 0;
     @autoreleasepool {
         [NSApplication sharedApplication];
+        NSScreen *screen = BSScreenUnderPointer();
         CGImageRef image = BSCreateImage(before, before_len, width, height);
         CGImageRef redacted = BSCreateImage(after, after_len, width, height);
-        NSScreen *screen = NSScreen.screens.firstObject;
-        const NSPoint mouse = NSEvent.mouseLocation;
-        for (NSScreen *candidate in NSScreen.screens) {
-            if (NSMouseInRect(mouse, candidate.frame, NO)) screen = candidate;
-        }
         if (!image || !redacted || !screen) {
             CGImageRelease(image);
             CGImageRelease(redacted);
-            return BS_PREVIEW_DISCARD;
+            return 0;
         }
-
-        const NSRect visible = screen.visibleFrame;
         NSMutableArray *backdropImages = [NSMutableArray array];
         for (uint32_t i = 0; i < backdrops->count; i++) {
             CGImageRef one = BSCreateImage(backdrop_rgba + each * i, each, backdrops->width, backdrops->height);
             if (one) [backdropImages addObject:CFBridgingRelease(one)];
         }
-        if (backdropImages.count != backdrops->count) *backdrop = -1;
+        if (backdropImages.count != backdrops->count || backdrop < -1 || backdrop >= (int32_t)backdrops->count) {
+            backdrop = -1;
+        }
+        const NSRect visible = screen.visibleFrame;
         CALayer *picture = nil;
         BSPreviewWindow *window =
-            BSCreatePreview(image, (uint32_t)mark_count, visible, screen.backingScaleFactor,
+            BSCreatePreview(image, (uint32_t)mark_count, visible, screen.backingScaleFactor, stroke,
                             backdropImages, backdrops, &picture);
-        [window showBackdrop:*backdrop];
         CGImageRelease(image);
+        [window showBackdrop:backdrop];
         [window setFrameOrigin:NSMakePoint(floor(NSMidX(visible) - window.frame.size.width / 2),
                                            floor(NSMidY(visible) - window.frame.size.height / 2))];
         BSRememberFrontApp();
@@ -1274,23 +1640,254 @@ int32_t bs_preview(const uint8_t *before, size_t before_len, const uint8_t *afte
         [window orderFrontRegardless];
         BSAnimateMarks(picture, redacted, marks, mark_count, picture.bounds.size.width / width);
         CGImageRelease(redacted);
+        BSReview = window;
+        return 1;
+    }
+}
 
-        while (!window.done && !BSPendingQuit) {
+int32_t bs_review_wait(BsMark *mark) {
+    if (!BSReview || !mark) return BS_PREVIEW_DISCARD;
+    @autoreleasepool {
+        while (!BSReview.done && !BSPendingQuit) {
             BSPump(NSDate.distantFuture);
             if (BSPendingCapture) {  // One review at a time: bring this one back instead.
                 BSPendingCapture = 0;
                 BSActivate();
-                [window makeKeyAndOrderFront:nil];
+                [BSReview makeKeyAndOrderFront:nil];
             }
         }
+        if (!BSReview.done) return BS_PREVIEW_DISCARD;  // quitting
+        const int32_t decision = BSReview.decision;
+        if (decision == BS_PREVIEW_MARK) *mark = BSReview.mark;
+        if (decision == BS_PREVIEW_MARK || decision == BS_PREVIEW_UNDO) {
+            BSReview.done = NO;
+            if (BSReview.queued >= 0) {
+                BSReview.decision = BSReview.queued;
+                BSReview.queued = -1;
+                BSReview.done = YES;
+            }
+        }
+        return decision;
+    }
+}
 
-        const int32_t decision = window.done ? window.decision : BS_PREVIEW_DISCARD;
-        *backdrop = window.backdrop;
+uint64_t bs_review_text(uint8_t *out, size_t out_len) {
+    @autoreleasepool {
+        NSData *data = [BSReview.noteText dataUsingEncoding:NSUTF8StringEncoding];
+        if (out && data.length > 0 && data.length <= out_len) memcpy(out, data.bytes, data.length);
+        return data.length;
+    }
+}
+
+int32_t bs_review_update(const uint8_t *after, size_t after_len, uint32_t width, uint32_t height,
+                         uint32_t hidden_count) {
+    if (!BSReview || !BSValidPixels(after, after_len, width, height)) return 0;
+    @autoreleasepool {
+        CGImageRef image = BSCreateImage(after, after_len, width, height);
+        if (!image) return 0;
+        // Ends a running reveal: its layer would show the previous covers.
+        for (CALayer *layer in [BSReview.picture.sublayers copy]) [layer removeFromSuperlayer];
+        BSReview.picture.contents = (__bridge id)image;
+        CGImageRelease(image);
+        BSReview.label.stringValue = BSHiddenLabel(hidden_count);
+        BSReview.label.textColor = hidden_count == 0 ? NSColor.systemOrangeColor : NSColor.labelColor;
+        return 1;
+    }
+}
+
+int32_t bs_review_close(void) {
+    if (!BSReview) return -1;
+    @autoreleasepool {
+        BSPreviewWindow *window = BSReview;
+        BSReview = nil;
         window.done = YES;
         [window orderOut:nil];
         [window close];
         BSRestoreFrontApp();
-        return decision;
+        return window.backdrop;
+    }
+}
+
+#pragma mark - Pins
+
+static NSMutableArray<NSPanel *> *BSPins = nil;
+
+@interface BSPinPanel : NSPanel
+@end
+
+@implementation BSPinPanel
+- (BOOL)canBecomeKeyWindow {
+    return YES;
+}
+- (void)unpin {
+    [self orderOut:nil];
+    [BSPins removeObject:self];
+}
+- (void)sendEvent:(NSEvent *)event {
+    if (event.type == NSEventTypeLeftMouseDown && event.clickCount == 2) {
+        [self unpin];
+        return;
+    }
+    [super sendEvent:event];
+}
+- (void)keyDown:(NSEvent *)event {
+    if (event.keyCode == kVK_Escape) {
+        [self unpin];
+    } else {
+        [super keyDown:event];
+    }
+}
+@end
+
+int32_t bs_pin_image(const uint8_t *rgba, size_t len, uint32_t width, uint32_t height) {
+    if (!BSValidPixels(rgba, len, width, height)) return 0;
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        NSScreen *screen = BSScreenUnderPointer();
+        CGImageRef image = BSCreateImage(rgba, len, width, height);
+        if (!image || !screen) {
+            CGImageRelease(image);
+            return 0;
+        }
+        const NSRect visible = screen.visibleFrame;
+        const CGFloat wide = width / screen.backingScaleFactor;
+        const CGFloat high = height / screen.backingScaleFactor;
+        const CGFloat fit = MIN(1.0, MIN(visible.size.width * 0.5 / wide, visible.size.height * 0.5 / high));
+        const NSSize size = NSMakeSize(MAX(24, floor(wide * fit)), MAX(24, floor(high * fit)));
+        BSPinPanel *panel = [[BSPinPanel alloc]
+            initWithContentRect:NSMakeRect(NSMaxX(visible) - size.width - 24, NSMaxY(visible) - size.height - 24,
+                                           size.width, size.height)
+                      styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+                        backing:NSBackingStoreBuffered
+                          defer:NO];
+        panel.releasedWhenClosed = NO;
+        panel.level = NSFloatingWindowLevel;
+        panel.hidesOnDeactivate = NO;
+        panel.opaque = NO;
+        panel.backgroundColor = NSColor.clearColor;
+        panel.hasShadow = YES;
+        panel.movableByWindowBackground = YES;
+        panel.collectionBehavior =
+            NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
+        NSView *view = [[NSView alloc] initWithFrame:(NSRect){NSZeroPoint, size}];
+        CALayer *layer = [CALayer layer];
+        layer.contents = (__bridge id)image;
+        layer.contentsGravity = kCAGravityResize;
+        layer.minificationFilter = kCAFilterTrilinear;
+        layer.cornerRadius = 10;
+        layer.masksToBounds = YES;
+        view.layer = layer;
+        view.wantsLayer = YES;
+        view.toolTip = @"Drag to move. Double-click to close.";
+        CGImageRelease(image);
+        panel.contentView = view;
+        if (!BSPins) BSPins = [NSMutableArray array];
+        [BSPins addObject:panel];
+        [panel orderFrontRegardless];
+        return 1;
+    }
+}
+
+#pragma mark - Agents
+
+static NSString *BSField(NSString *text) {
+    NSCharacterSet *breaks = [NSCharacterSet characterSetWithCharactersInString:@"\t\n\r\v\f\u0085\u2028\u2029"];
+    return [[text componentsSeparatedByCharactersInSet:breaks] componentsJoinedByString:@" "];
+}
+
+uint64_t bs_window_list(uint8_t *out, size_t out_len) {
+    @autoreleasepool {
+        NSArray<NSDictionary *> *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(
+            kCGWindowListOptionAll | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+        const pid_t own = NSProcessInfo.processInfo.processIdentifier;
+        NSMutableString *rows = [NSMutableString string];
+        for (NSDictionary *window in windows) {
+            CGRect bounds = CGRectZero;
+            CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)window[(id)kCGWindowBounds], &bounds);
+            if ([window[(id)kCGWindowLayer] intValue] != 0 || [window[(id)kCGWindowOwnerPID] intValue] == own) continue;
+            if (bounds.size.width < 40 || bounds.size.height < 40) continue;
+            // Stage Manager parks windows past the edge; macOS refuses to capture those.
+            uint32_t displays = 0;
+            CGGetDisplaysWithRect(bounds, 0, NULL, &displays);
+            const BOOL visible = displays > 0 && [window[(id)kCGWindowIsOnscreen] boolValue];
+            // Off screen, untitled windows are helpers that apps keep around.
+            if (!visible && [window[(id)kCGWindowName] length] == 0) continue;
+            [rows appendFormat:@"%u\t%d\t%@\t%@\n", [window[(id)kCGWindowNumber] unsignedIntValue], visible,
+                               BSField(window[(id)kCGWindowOwnerName] ?: @""), BSField(window[(id)kCGWindowName] ?: @"")];
+        }
+        NSData *data = [rows dataUsingEncoding:NSUTF8StringEncoding];
+        if (out && data.length > 0 && data.length <= out_len) memcpy(out, data.bytes, data.length);
+        return data.length;
+    }
+}
+
+void bs_flash_notice(const uint8_t *text, size_t len) {
+    static NSPanel *panel = nil;
+    if (!text || len == 0) return;
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        NSScreen *screen = BSScreenUnderPointer();
+        NSString *message = [[NSString alloc] initWithBytes:text length:len encoding:NSUTF8StringEncoding];
+        if (!screen || !message) return;
+        [panel orderOut:nil];
+
+        NSTextField *label = [NSTextField labelWithString:message];
+        label.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
+        [label sizeToFit];
+        NSImageView *icon = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:@"eye"
+                                                                     accessibilityDescription:nil]];
+        icon.contentTintColor = NSColor.labelColor;
+        const CGFloat height = 40;
+        const CGFloat width = ceil(label.frame.size.width) + 62;
+        icon.frame = NSMakeRect(16, 10, 20, 20);
+        [label setFrameOrigin:NSMakePoint(44, floor((height - label.frame.size.height) / 2))];
+
+        const NSRect visible = screen.visibleFrame;
+        panel = [[NSPanel alloc]
+            initWithContentRect:NSMakeRect(floor(NSMidX(visible) - width / 2), NSMaxY(visible) - height - 12, width, height)
+                      styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+                        backing:NSBackingStoreBuffered
+                          defer:NO];
+        panel.releasedWhenClosed = NO;
+        panel.level = NSStatusWindowLevel;
+        panel.hidesOnDeactivate = NO;
+        panel.ignoresMouseEvents = YES;
+        panel.opaque = NO;
+        panel.backgroundColor = NSColor.clearColor;
+        panel.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+        panel.collectionBehavior =
+            NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
+        // Drawn with a plain layer: a visual effect view would outlive the fade.
+        NSView *pill = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, width, height)];
+        pill.wantsLayer = YES;
+        pill.layer.backgroundColor = [NSColor colorWithWhite:0.12 alpha:0.92].CGColor;
+        pill.layer.cornerRadius = height / 2;
+        [pill addSubview:icon];
+        [pill addSubview:label];
+        panel.contentView = pill;
+        [panel orderFrontRegardless];
+        [panel displayIfNeeded];
+
+        // The window server runs this, so it finishes while the caller is blocked reading a pipe.
+        CAKeyframeAnimation *fade = [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
+        fade.values = @[ @0, @1, @1, @0 ];
+        fade.keyTimes = @[ @0, @0.08, @0.8, @1 ];
+        fade.duration = 2.4;
+        pill.layer.opacity = 0;
+        [pill.layer addAnimation:fade forKey:@"fade"];
+        [CATransaction flush];
+        BSPumpFor(0.05);
+    }
+}
+
+int32_t bs_clipboard_write_text(const uint8_t *text, size_t len) {
+    if (!text && len > 0) return 0;
+    @autoreleasepool {
+        NSString *string = [[NSString alloc] initWithBytes:text ?: (const uint8_t *)"" length:len encoding:NSUTF8StringEncoding];
+        if (!string) return 0;
+        [NSPasteboard.generalPasteboard clearContents];
+        return [NSPasteboard.generalPasteboard setString:string forType:NSPasteboardTypeString] ? 1 : 0;
     }
 }
 

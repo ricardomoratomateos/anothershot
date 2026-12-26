@@ -29,3 +29,19 @@ pub fn redact_capture(mut frame: bloodshot.domain.Frame) -> Vec<Redaction> needs
     }
     redactions
 }
+
+/// Counts per kind. The secrets themselves are never printed.
+pub fn summary(redactions: Vec<Redaction>) -> str {
+    let text = "hidden: ${redactions.len()}\n"
+    let counts: Map<str, u64> = Map.new()
+    for redaction in redactions {
+        let label = redaction.kind.label()
+        let seen = counts.lookup(label) ?? 0
+        counts.insert(move label, seen + 1)
+    }
+    for label in counts.keys_view() {
+        let count = counts.lookup(label) ?? 0
+        text.push("  $label: $count\n")
+    }
+    text
+}

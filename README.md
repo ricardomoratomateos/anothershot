@@ -5,9 +5,10 @@ A tiny macOS screenshot tool that hides your API keys before you share them. Wri
 ![A terminal with its secrets covered by frosted glass, on a purple and orange backdrop](docs/hero.png)
 
 - **Hides secrets for you.** API keys, tokens, passwords, URL credentials and emails are found with on-device text recognition and covered before you copy.
+- **Works with AI agents.** An MCP server lets them see your windows with the secrets already covered.
 - **Looks good.** Put the capture on your blurred wallpaper or a built-in gradient, with rounded corners and a shadow.
-- **Fast and small.** About 0.3 s for a 2880×1800 image, including text recognition, on an Apple Silicon Mac. The binary is 2.2 MB.
-- **Private.** It has no network code. Captures never leave your Mac.
+- **Fast and small.** About 0.3 s for a 2880×1800 image, including text recognition, on an Apple Silicon Mac. The binary is 2.8 MB.
+- **Private.** It has no network code. A capture only leaves the app when you copy or save it, or when an agent you connected asks for one.
 
 ## The glass is fake, on purpose
 
@@ -23,7 +24,14 @@ Detection is an aid, not a guarantee. It can miss a key that wraps over two line
 | `⌥⇧5` | A window |
 | `⌥⇧3` | The whole screen |
 
-In the review window, `←` and `→` change the backdrop, `↩` copies, `⌘S` saves to the Desktop and `esc` discards.
+In the review window:
+
+- Click a glass pane to remove it. Drag to hide anything else (`H`).
+- Mark it up with arrows (`A`), rectangles (`R`), numbered steps (`N`) and text (`T`). `⌘Z` undoes any change.
+- `←` and `→` change the backdrop.
+- `↩` copies, `⌘S` saves to the Desktop and `esc` discards.
+- `⌘T` copies the text of the capture, without the hidden parts.
+- `⌘P` pins the capture above your other windows. Double-click it to close it.
 
 You can also clean an existing image:
 
@@ -31,6 +39,23 @@ You can also clean an existing image:
 ./bloodshot redact in.png out.png        # hide secrets
 ./bloodshot redact in.png out.png dusk   # and add a backdrop: dusk, lagoon, iris, graphite
 ```
+
+## Let your agent see your screen, not your secrets
+
+```sh
+claude mcp add bloodshot -- /absolute/path/to/bloodshot mcp
+```
+
+| Tool | What the agent gets |
+|---|---|
+| `list_windows` | Open windows, with secrets in their titles masked |
+| `capture_window` | One window |
+| `capture_screen` | The display under the pointer |
+| `redact_image` | A local image |
+
+Secrets are covered before the image reaches the agent. If text recognition fails, the agent gets an error and no image. A notice appears when an agent captures.
+
+**Nobody reviews these images first**, so a secret that detection misses does reach the agent and its provider. macOS cannot capture windows that Stage Manager has set aside.
 
 ## Build it
 
@@ -46,8 +71,8 @@ macOS asks for Screen Recording permission the first time. Until there is a pack
 ## How it is built
 
 - `domain/`: secret detection, the glass and the backdrops. Pure Blood.
-- `application/`: the redaction use case.
-- `infrastructure/`: the bridge to macOS.
+- `application/`: the use cases: hide secrets and read text.
+- `infrastructure/`: the bridge to macOS and the MCP server.
 - `native/`: a thin Objective-C layer for ScreenCaptureKit, Vision and AppKit.
 
 ```sh

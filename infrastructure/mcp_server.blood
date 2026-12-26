@@ -1,0 +1,142 @@
+/// `bloodshot mcp`: lets AI agents see the screen without seeing its secrets.
+namespace bloodshot.infrastructure
+
+/// Agents scale larger images down anyway.
+priv const AGENT_IMAGE_SIDE: u32 = 1568
+
+@derive(std.Json, Copy)
+@std.Json(deny_unknown_fields)
+struct CaptureWindowArgs {
+    window_id: u32
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct RedactImageArgs {
+    path: str
+}
+
+@derive(std.Json)
+struct OpenWindow {
+    window_id: u64
+    /// `false`: in another Space, minimised or set aside by Stage Manager.
+    on_screen: bool
+    app: str
+    title: str
+}
+
+@derive(std.Json)
+struct OpenWindows {
+    windows: Vec<OpenWindow>
+}
+
+priv fn read_only_tool(name: str, description: str, schema: str) -> mcp.Tool fails { mcp.Error } {
+    mcp.Tool.new(name.clone(), description.clone(), mcp.Schema.parse(schema)?)
+        .with_annotations(mcp.Tool.Annotations { read_only_hint: .Some(true), open_world_hint: .Some(false) })
+}
+
+priv fn agent_tools() -> Vec<mcp.Tool> fails { mcp.Error } {
+    let none = r#"{"type":"object","properties":{},"additionalProperties":false}"#
+    [
+        read_only_tool("list_windows", "List the open windows in every Space, with the window_id that capture_window needs. Capturing one with on_screen false can fail. Secrets in titles are masked.", none)?,
+        read_only_tool("capture_window", "Screenshot one window, even if others cover it. API keys, tokens, passwords and emails are hidden on the device first. The user sees a notice.", r#"{"type":"object","properties":{"window_id":{"type":"integer","minimum":1,"description":"From list_windows"}},"required":["window_id"],"additionalProperties":false}"#)?,
+        read_only_tool("capture_screen", "Screenshot the display under the pointer, with secrets hidden on the device first. The user sees a notice. Prefer capture_window when one window is enough.", none)?,
+        read_only_tool("redact_image", "Return a local PNG, JPEG or WebP image with its secrets hidden. The file is not changed.", r#"{"type":"object","properties":{"path":{"type":"string","description":"Absolute path"}},"required":["path"],"additionalProperties":false}"#)?,
+    ]
+}
+
+/// Serves until the client closes the pipe.
+pub fn serve_agents() needs { std.sys.Stdio, std.sys.Fs, MacSys, bloodshot.application.TextRecognizer } fails { mcp.Error, mcp.stdio.Error } {
+    let catalog = mcp.Catalog.new(tools: agent_tools()?)?
+    let session = mcp.Session.new(mcp.Session.Config.new("bloodshot", "0.1.0"), move catalog)?
+    let runner = mcp.stdio.Runner.new()
+    while runner.next(mut session)? is .Some(event) {
+        match move event {
+            .CallTool(call) => {
+                let result = answer(call)
+                let _ = session.reply_tool(call.id, move result)
+            }
+            _ => ()
+        }
+    }
+}
+
+/// Never returns an image whose text could not be checked.
+priv fn answer(call: mcp.Tool.Call) -> mcp.Tool.Result needs { std.sys.Fs, MacSys, bloodshot.application.TextRecognizer } {
+    try {
+        if call.name == "redact_image" {
+            let args = call.decode<RedactImageArgs>()?
+            return redacted_result(decode_frame(std.sys.Fs.read(args.path)?)?)?
+        }
+        if MacSys.screen_access_granted() == 0 {
+            let _ = MacSys.screen_access_request()
+            return mcp.Tool.Result.error("Bloodshot needs Screen Recording permission. Ask the user to allow the app that runs this agent in System Settings > Privacy & Security > Screen Recording, then restart it.")
+        }
+        if call.name == "list_windows" { return mcp.Tool.Result.structured(open_windows()?)? }
+        if call.name == "capture_window" {
+            let args = call.decode<CaptureWindowArgs>()?
+            let frame = frame_from(MacSys.capture_window(args.window_id))?
+            MacSys.flash_notice("An agent captured a window")
+            return redacted_result(move frame)?
+        }
+        if call.name == "capture_screen" {
+            let frame = frame_from(MacSys.capture_screen())?
+            MacSys.flash_notice("An agent captured your screen")
+            return redacted_result(move frame)?
+        }
+        mcp.Tool.Result.error("Unknown tool")
+    } catch {
+        std.json.Bad { .. } => mcp.Tool.Result.error("Invalid arguments"),
+        std.sys.IoError { path, kind } => mcp.Tool.Result.error("Cannot read $path: $kind"),
+        image.Error.Malformed | image.Error.Unsupported => mcp.Tool.Result.error("Cannot process the image"),
+        image.Error.PixelLimit { .. } => mcp.Tool.Result.error("The image is too large"),
+        CaptureFailed { .. } => mcp.Tool.Result.error("The capture failed. The window may be closed, minimised or set aside by Stage Manager. Ask the user to bring it to the front, then call list_windows again."),
+        bloodshot.domain.BadFrame { .. } => mcp.Tool.Result.error("The image is empty or inconsistent"),
+        bloodshot.application.RecognitionFailed { .. } => mcp.Tool.Result.error("Text recognition failed, so the image was withheld"),
+        regex.Refused { .. } => mcp.Tool.Result.error("Secret detection failed, so the image was withheld"),
+        mcp.Error { message, .. } => mcp.Tool.Result.error(message.clone()),
+    }
+}
+
+priv fn frame_from(handle: u64) -> bloodshot.domain.Frame needs { MacSys } fails { CaptureFailed, bloodshot.domain.BadFrame } {
+    if handle == 0 { fail CaptureFailed {} }
+    defer MacSys.image_free(handle)
+    frame_of(handle)?
+}
+
+priv fn redacted_result(move frame: bloodshot.domain.Frame) -> mcp.Tool.Result needs { bloodshot.application.TextRecognizer } fails { image.Error, bloodshot.application.RecognitionFailed, regex.Refused } {
+    let redactions = bloodshot.application.redact_capture(mut frame)?
+    // Scaled only after covering: small text is harder to recognise.
+    let png = encode_png_within(frame, AGENT_IMAGE_SIDE)?
+    let note = "${bloodshot.application.summary(redactions)}Detection can miss secrets. If you see one, do not repeat it."
+    mcp.Tool.Result {
+        content: [
+            .Image { data_base64: std.enc.base64_str(png, .Standard), mime_type: "image/png" },
+            .Text(note),
+        ],
+    }
+}
+
+/// Window titles often hold file names, emails or tokens from a URL, so they are masked too.
+priv fn open_windows() -> OpenWindows needs { MacSys } fails { CaptureFailed, regex.Refused } {
+    let none: Vec<u8> = []
+    let bytes: Vec<u8> = Vec.filled(MacSys.window_list(mut none), 0)
+    if MacSys.window_list(mut bytes) != bytes.len() { fail CaptureFailed {} }
+    let listing = try { std.text.from_utf8(bytes)? } catch {
+        std.Malformed { .. } => { fail CaptureFailed {} }
+    }
+    let windows: Vec<OpenWindow> = []
+    for row in listing.lines() {
+        let fields = row.split("\t")
+        if fields.len() == 4 {
+            let detector = bloodshot.domain.SecretDetector.new()?
+            windows.push(OpenWindow {
+                window_id: std.num.parse_u64(fields[0]) ?? 0,
+                on_screen: fields[1] == "1",
+                app: fields[2].clone(),
+                title: detector.mask(fields[3]),
+            })
+        }
+    }
+    OpenWindows { windows }
+}
