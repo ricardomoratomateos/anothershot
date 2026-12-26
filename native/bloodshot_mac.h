@@ -11,7 +11,8 @@
 typedef struct { double x, y, w, h; } BsRect;
 
 // Events returned by bs_next_event.
-enum { BS_EVENT_CAPTURE = 1, BS_EVENT_QUIT = 2, BS_EVENT_CAPTURE_WINDOW = 3, BS_EVENT_CAPTURE_SCREEN = 4 };
+enum { BS_EVENT_CAPTURE = 1, BS_EVENT_QUIT = 2, BS_EVENT_CAPTURE_WINDOW = 3, BS_EVENT_CAPTURE_SCREEN = 4,
+       BS_EVENT_CAPTURE_SCROLL = 5 };
 // What the user did in the review window. MARK and UNDO keep it open, the others are final.
 enum {
     BS_PREVIEW_DISCARD = 0,
@@ -32,8 +33,9 @@ typedef struct {
 } BsMark;
 
 // Menu bar app (accessory policy), status item with "Capture area", "Capture window",
-// "Capture screen" and "Quit". Global hotkeys: Option+Shift+4 area, Option+Shift+5 window,
-// Option+Shift+3 screen. Returns 1 on success, 0 if any hotkey is taken (the menu still works).
+// "Capture screen", "Capture scrolling area", "Open at login" (only inside an app bundle) and
+// "Quit". Global hotkeys: Option+Shift+4 area, Option+Shift+5 window, Option+Shift+3 screen,
+// Option+Shift+6 scrolling area. Returns 1 on success, 0 if any hotkey is taken (the menu still works).
 int32_t bs_app_init(void);
 // Pumps the AppKit run loop until something happens. Blocks without busy-waiting.
 int32_t bs_next_event(void);
@@ -41,6 +43,7 @@ int32_t bs_next_event(void);
 // Screen Recording permission. request shows the system prompt.
 int32_t bs_screen_access_granted(void);
 int32_t bs_screen_access_request(void);
+void bs_screen_access_open_settings(void);
 
 // Dimmed crosshair overlay on every display. 1 = selected, 0 = cancelled (Esc or empty drag).
 // out is in global display points, top-left origin (CoreGraphics space).
@@ -58,6 +61,15 @@ uint64_t bs_capture_window(uint32_t window_id);
 uint64_t bs_capture_screen(void);
 // The desktop picture of the display that contains the pointer, scaled to width x height.
 uint64_t bs_capture_wallpaper(uint32_t width, uint32_t height);
+// Scrolling capture, one at a time. begin outlines the area (as bs_select_region returns it) and
+// gives the focus back to the app below. 1 = ok. Enter or the shortcut = done, Esc = cancel.
+enum { BS_SCROLL_GO_ON = 0, BS_SCROLL_DONE = 1, BS_SCROLL_CANCELLED = 2 };
+int32_t bs_scroll_begin(const BsRect *region);
+// The area now, without Bloodshot's own windows. An image handle.
+uint64_t bs_scroll_capture(void);
+// Shows progress and handles pending events without blocking. Returns a BS_SCROLL_*.
+int32_t bs_scroll_poll(uint32_t rows, int32_t lost);
+void bs_scroll_end(void);
 uint32_t bs_image_width(uint64_t image);
 uint32_t bs_image_height(uint64_t image);
 // Returns bytes written (w*h*4), or 0 if out is too small.
@@ -108,7 +120,8 @@ int32_t bs_pin_image(const uint8_t *rgba, size_t len, uint32_t width, uint32_t h
 // Returns the full byte length; copies only when it fits in out.
 uint64_t bs_window_list(uint8_t *out, size_t out_len);
 // Shows a short notice that fades out by itself, even if the caller never pumps events again.
-void bs_flash_notice(const uint8_t *text, size_t len);
+enum { BS_NOTICE_AGENT = 0, BS_NOTICE_PROBLEM = 1 };
+void bs_flash_notice(const uint8_t *text, size_t len, int32_t kind);
 
 int32_t bs_clipboard_write_text(const uint8_t *text, size_t len);
 // Replaces the general pasteboard contents with a PNG. 1 = ok.

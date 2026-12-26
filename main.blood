@@ -60,11 +60,10 @@ fn report(message: str) -> u8 needs { std.sys.Stdio } {
 
 fn run_app() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, bloodshot.infrastructure.MacSys, bloodshot.application.TextRecognizer } {
     if bloodshot.infrastructure.MacSys.app_init() != 1 {
-        std.sys.Stdio.eprintln("bloodshot: a hotkey is taken by another app; use the menu bar item instead")
+        tell("Another app uses one of the shortcuts. Use the menu bar instead.")
     }
     if bloodshot.infrastructure.MacSys.screen_access_granted() == 0 {
         let _ = bloodshot.infrastructure.MacSys.screen_access_request()
-        std.sys.Stdio.eprintln("bloodshot needs Screen Recording permission to capture. Allow it in System Settings > Privacy & Security > Screen Recording, then restart bloodshot.")
     }
     let shelf = bloodshot.infrastructure.BackdropShelf.new()
     loop {
@@ -79,8 +78,19 @@ fn run_app() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock
     0
 }
 
+/// The app has no terminal, so problems are shown on screen too.
+fn tell(message: str) needs { std.sys.Stdio, bloodshot.infrastructure.MacSys } {
+    std.sys.Stdio.eprintln("bloodshot: $message")
+    bloodshot.infrastructure.MacSys.flash_notice(message, bloodshot.infrastructure.BS_NOTICE_PROBLEM)
+}
+
 /// One failed capture is reported and the app keeps running.
 fn capture_and_review(mode: bloodshot.infrastructure.CaptureMode, mut shelf: bloodshot.infrastructure.BackdropShelf) needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, bloodshot.infrastructure.MacSys, bloodshot.application.TextRecognizer } {
+    if bloodshot.infrastructure.MacSys.screen_access_granted() == 0 {
+        bloodshot.infrastructure.MacSys.screen_access_open_settings()
+        tell("Allow Bloodshot in Screen Recording, then open it again.")
+        return
+    }
     try {
         if bloodshot.infrastructure.capture(mode)? is .Some(frame) {
             // The built-in backdrops still work without the desktop picture.
@@ -88,14 +98,14 @@ fn capture_and_review(mode: bloodshot.infrastructure.CaptureMode, mut shelf: blo
             review(move frame, mut shelf)?
         }
     } catch {
-        bloodshot.infrastructure.CaptureFailed { .. } => { let _ = report("screen capture failed") },
-        OutputFailed { step } => { let _ = report("$step failed") },
-        std.sys.IoError { path, kind } => { let _ = report("cannot write $path: $kind") },
-        image.Error.Malformed | image.Error.Unsupported => { let _ = report("cannot encode the PNG") },
-        image.Error.PixelLimit { .. } => { let _ = report("the capture is too large") },
-        bloodshot.domain.BadFrame { .. } => { let _ = report("the capture is empty or inconsistent") },
-        bloodshot.application.RecognitionFailed { .. } => { let _ = report("text recognition failed; the capture was discarded") },
-        regex.Refused { why, .. } => { let _ = report("invalid detection pattern: $why") },
+        bloodshot.infrastructure.CaptureFailed { .. } => tell("The capture failed. Try again."),
+        OutputFailed { step } => tell("Failed: $step."),
+        std.sys.IoError { path, kind } => tell("Cannot write $path: $kind"),
+        image.Error.Malformed | image.Error.Unsupported => tell("The image could not be created."),
+        image.Error.PixelLimit { .. } => tell("The capture is too large."),
+        bloodshot.domain.BadFrame { .. } => tell("The capture is empty."),
+        bloodshot.application.RecognitionFailed { .. } => tell("The text could not be checked, so the capture was discarded."),
+        regex.Refused { .. } => tell("Secrets could not be checked, so the capture was discarded."),
     }
 }
 

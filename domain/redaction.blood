@@ -46,3 +46,19 @@ pub fn PixelRect.covering(box: BoundingBox, width: u32, height: u32) -> Option<P
     if rect.right <= rect.left || rect.bottom <= rect.top { return .None }
     .Some(rect)
 }
+
+/// Whether both describe the same thing: the centre of one is inside the other.
+pub fn PixelRect.same_place(a: PixelRect, b: PixelRect) -> bool {
+    let x = (b.left + b.right) / 2
+    let y = (b.top + b.bottom) / 2
+    x >= a.left && x < a.right && y >= a.top && y < a.bottom
+}
+
+pub fn PixelRect.union(a: PixelRect, b: PixelRect) -> PixelRect {
+    PixelRect {
+        left: std.num.min(a.left, b.left),
+        top: std.num.min(a.top, b.top),
+        right: std.num.max(a.right, b.right),
+        bottom: std.num.max(a.bottom, b.bottom),
+    }
+}

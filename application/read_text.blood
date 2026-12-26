@@ -3,12 +3,19 @@ namespace bloodshot.application
 /// The text visible in `frame`, one recognised line per line. Pass the covered frame, so that
 /// what the user hid is not read either.
 pub fn read_text(frame: bloodshot.domain.Frame) -> str needs { TextRecognizer } fails { RecognitionFailed } {
-    let recognition = TextRecognizer.recognize(frame.pixels, frame.width, frame.height)?
-    defer TextRecognizer.release(recognition)
     let text = ""
-    for line in 0..TextRecognizer.line_count(recognition) {
-        if line > 0 { text.push("\n") }
-        text.push(TextRecognizer.line_text(recognition, line)?)
+    for band in frame.bands() {
+        let recognition = TextRecognizer.recognize(frame.band_pixels(band), frame.width, band.rows())?
+        defer TextRecognizer.release(recognition)
+        for line in 0..TextRecognizer.line_count(recognition) {
+            let words = TextRecognizer.line_text(recognition, line)?
+            if words.len() == 0 { continue }
+            let box = TextRecognizer.locate(recognition, line, bloodshot.domain.TextSpan { start: 0, end: words.len() })?
+            if band.owns(band.top.to_u64().to_f64() + box.y + box.h / 2.0, frame.height) {
+                if text.len() > 0 { text.push("\n") }
+                text.push(words)
+            }
+        }
     }
     text
 }

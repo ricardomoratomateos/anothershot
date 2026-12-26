@@ -1,0 +1,108 @@
+namespace bloodshot.domain
+
+/// Longest stitched capture: the largest texture macOS can show, less the backdrop margin.
+priv const MAX_ROWS: u64 = 15_900
+/// The PNG encoder takes 32 million pixels, backdrop included.
+priv const MAX_PIXELS: u64 = 31_000_000
+priv const BACKDROP_ALLOWANCE: u64 = 380
+/// Rows with content that must match before two views are joined.
+priv const MIN_EVIDENCE: i64 = 16
+
+@derive(Copy, Eq, Show)
+pub enum StitchStep {
+    /// This many rows were added.
+    Added(u32)
+    Unchanged
+    /// The view does not overlap the last one: the user scrolled too far.
+    Lost
+    /// There is no room for more.
+    Full
+}
+
+/// Joins views of a scrolling area into one tall image. The canvas always ends with the last
+/// view, so a fixed header stays at the top and a fixed footer at the bottom.
+pub struct ScrollStitch {
+    priv width: u32
+    priv canvas: Vec<u8>
+    /// One hash per row of the last view.
+    priv last: Vec<u32>
+}
+
+pub fn ScrollStitch.new(first: Frame) -> ScrollStitch {
+    ScrollStitch { width: first.width, canvas: first.pixels.clone(), last: row_hashes(first) }
+}
+
+pub fn ScrollStitch.rows(stitch: ScrollStitch) -> u32 {
+    (stitch.canvas.len() / (stitch.width.to_u64() * 4)).to_u32()
+}
+
+priv fn ScrollStitch.room(stitch: ScrollStitch) -> u64 {
+    let by_pixels = MAX_PIXELS / (stitch.width.to_u64() + BACKDROP_ALLOWANCE)
+    let limit = std.num.min(MAX_ROWS, if by_pixels > BACKDROP_ALLOWANCE { by_pixels - BACKDROP_ALLOWANCE } else { 0 })
+    let rows = stitch.rows().to_u64()
+    if limit > rows { limit - rows } else { 0 }
+}
+
+pub fn ScrollStitch.add(mut stitch: ScrollStitch, view: Frame) -> StitchStep {
+    if view.width != stitch.width || view.height.to_u64() != stitch.last.len() { return .Lost }
+    let next = row_hashes(view)
+    let height = next.len()
+    let header: u64 = 0
+    while header < height && next[header] == stitch.last[header] { header = header + 1 }
+    if header == height { return .Unchanged }
+    let footer: u64 = 0
+    while next[height - 1 - footer] == stitch.last[height - 1 - footer] { footer = footer + 1 }
+
+    let shift = best_shift(stitch.last, next, header, height - footer)
+    if shift == 0 {
+        // A blinking cursor or a hovered button, not a scroll.
+        return if (header + footer) * 2 > height { .Unchanged } else { .Lost }
+    }
+    if shift > stitch.room() { return .Full }
+    let stride = stitch.width.to_u64() * 4
+    stitch.canvas.truncate(stitch.canvas.len() - footer * stride)
+    stitch.canvas.push_bytes(view.pixels[(height - footer - shift) * stride..height * stride])
+    stitch.last = move next
+    .Added(shift.to_u32())
+}
+
+pub fn ScrollStitch.finish(move stitch: ScrollStitch) -> Frame fails { BadFrame } {
+    let rows = stitch.rows()
+    Frame.of(stitch.width, rows, stitch.canvas.clone())?
+}
+
+/// How many rows the content moved up between two views, looking only at rows `from..to`.
+/// 0 when no overlap is convincing.
+priv fn best_shift(last: Vec<u32>, next: Vec<u32>, from: u64, to: u64) -> u64 {
+    let best: u64 = 0
+    let best_score = MIN_EVIDENCE - 1
+    for shift in 1..(to - from) {
+        // Even a perfect match on what is left could not win.
+        if (to - from - shift).to_i64() <= best_score { break }
+        let score: i64 = 0
+        for row in from..(to - shift) {
+            let seen = last[row + shift]
+            // Blank rows match anywhere, so they prove nothing.
+            if seen != last[row + shift - 1] {
+                score = if seen == next[row] { score + 1 } else { score - 2 }
+            }
+        }
+        if score > best_score {
+            best_score = score
+            best = shift
+        }
+    }
+    best
+}
+
+/// The right edge is left out: a scroll bar moves there.
+priv fn row_hashes(frame: Frame) -> Vec<u32> {
+    let width = frame.width.to_u64()
+    let compared = (width - std.num.min(width / 20, 40)) * 4
+    let hashes: Vec<u32> = []
+    for row in 0..frame.height.to_u64() {
+        let start = row * width * 4
+        hashes.push(std.hash.crc32c(frame.pixels[start..start + compared]))
+    }
+    hashes
+}

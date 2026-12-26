@@ -1,7 +1,7 @@
 namespace bloodshot.infrastructure
 
 @derive(Copy, Eq)
-pub enum CaptureMode { Area, Window, Screen }
+pub enum CaptureMode { Area, Window, Screen, Scroll }
 
 @derive(Copy, Eq)
 pub enum AppEvent {
@@ -16,6 +16,7 @@ pub fn AppEvent.of(code: i32) -> Option<AppEvent> {
         2 => .Some(.Quit),
         3 => .Some(.Capture(.Window)),
         4 => .Some(.Capture(.Screen)),
+        5 => .Some(.Capture(.Scroll)),
         _ => .None,
     }
 }
@@ -41,10 +42,42 @@ pub fn capture(mode: CaptureMode) -> Option<bloodshot.domain.Frame> needs { MacS
         .Screen => {
             handle = MacSys.capture_screen()
         }
+        .Scroll => {
+            let area = BsRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+            if MacSys.select_region(mut area) != 1 { return .None }
+            return capture_scrolling(area)?
+        }
     }
     if handle == 0 { fail CaptureFailed {} }
     defer MacSys.image_free(handle)
     .Some(frame_of(handle)?)
+}
+
+/// Joins what the area shows while the user scrolls it, until they finish or it is full.
+priv fn capture_scrolling(area: BsRect) -> Option<bloodshot.domain.Frame> needs { MacSys } fails { CaptureFailed, bloodshot.domain.BadFrame } {
+    if MacSys.scroll_begin(area) != 1 { fail CaptureFailed {} }
+    defer MacSys.scroll_end()
+    let stitch = bloodshot.domain.ScrollStitch.new(scroll_view()?)
+    let lost: i32 = 0
+    let answer = BS_SCROLL_GO_ON
+    while answer == BS_SCROLL_GO_ON {
+        match stitch.add(scroll_view()?) {
+            .Added(_) => { lost = 0 }
+            .Unchanged => { lost = 0 }
+            .Lost => { lost = 1 }
+            .Full => { return .Some(stitch.finish()?) }
+        }
+        answer = MacSys.scroll_poll(stitch.rows(), lost)
+    }
+    if answer != BS_SCROLL_DONE { return .None }
+    .Some(stitch.finish()?)
+}
+
+priv fn scroll_view() -> bloodshot.domain.Frame needs { MacSys } fails { CaptureFailed, bloodshot.domain.BadFrame } {
+    let handle = MacSys.scroll_capture()
+    if handle == 0 { fail CaptureFailed {} }
+    defer MacSys.image_free(handle)
+    frame_of(handle)?
 }
 
 priv fn frame_of(handle: u64) -> bloodshot.domain.Frame needs { MacSys } fails { CaptureFailed, bloodshot.domain.BadFrame } {

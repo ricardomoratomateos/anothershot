@@ -1,0 +1,40 @@
+namespace bloodshot.domain
+
+/// Text recognition scales large images down, and small text is lost. Taller images are read
+/// in bands of this many rows.
+priv const BAND_ROWS: u32 = 2400
+/// Taller than any line of text, so that every line is whole in at least one band.
+priv const BAND_OVERLAP: u32 = 240
+
+/// Rows `top..bottom` of a frame.
+@derive(Copy, Eq, Show)
+pub struct Band {
+    pub top: u32
+    pub bottom: u32
+}
+
+pub fn Frame.bands(frame: Frame) -> Vec<Band> {
+    let bands: Vec<Band> = []
+    let top: u32 = 0
+    while frame.height - top > BAND_ROWS {
+        bands.push(Band { top, bottom: top + BAND_ROWS })
+        top = top + BAND_ROWS - BAND_OVERLAP
+    }
+    bands.push(Band { top, bottom: frame.height })
+    bands
+}
+
+pub fn Frame.band_pixels(frame: Frame, band: Band) -> [u8] from { frame } {
+    let stride = frame.width.to_u64() * 4
+    frame.pixels[band.top.to_u64() * stride..band.bottom.to_u64() * stride]
+}
+
+pub fn Band.rows(band: Band) -> u32 { band.bottom - band.top }
+
+/// Whether this band, and not a neighbour, answers for a line centred on `row` of the frame.
+pub fn Band.owns(band: Band, row: f64, height: u32) -> bool {
+    let half = (BAND_OVERLAP / 2).to_u64().to_f64()
+    let from = if band.top == 0 { 0.0 } else { band.top.to_u64().to_f64() + half }
+    let to = if band.bottom == height { height.to_u64().to_f64() + 1.0 } else { band.bottom.to_u64().to_f64() - half }
+    row >= from && row < to
+}

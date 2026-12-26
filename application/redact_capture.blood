@@ -11,23 +11,44 @@ pub struct Redaction {
 /// frame must not be shown as clean.
 pub fn redact_capture(mut frame: bloodshot.domain.Frame) -> Vec<Redaction> needs { TextRecognizer } fails { RecognitionFailed, regex.Refused } {
     let detector = bloodshot.domain.SecretDetector.new()?
-    let recognition = TextRecognizer.recognize(frame.pixels, frame.width, frame.height)?
-    defer TextRecognizer.release(recognition)
-
     let redactions: Vec<Redaction> = []
+    // Every band is read before anything is covered: a line cut by the edge of one band has to
+    // reach the next one intact.
+    for band in frame.bands() {
+        for found in secrets_in(band, frame, mut detector)? { add_redaction(mut redactions, found) }
+    }
+    for redaction in redactions { frame.cover(redaction.rect) }
+    redactions
+}
+
+priv fn secrets_in(band: bloodshot.domain.Band, frame: bloodshot.domain.Frame, mut detector: bloodshot.domain.SecretDetector) -> Vec<Redaction> needs { TextRecognizer } fails { RecognitionFailed } {
+    let recognition = TextRecognizer.recognize(frame.band_pixels(band), frame.width, band.rows())?
+    defer TextRecognizer.release(recognition)
+    let found: Vec<Redaction> = []
     for line in 0..TextRecognizer.line_count(recognition) {
         let text = TextRecognizer.line_text(recognition, line)?
         for finding in detector.scan(text) {
             let box = TextRecognizer.locate(recognition, line, finding.span)?
+            box.y = box.y + band.top.to_u64().to_f64()
             // A secret that cannot be placed on the image cannot be hidden.
             let .Some(rect) = bloodshot.domain.PixelRect.covering(box, frame.width, frame.height) else {
                 fail RecognitionFailed {}
             }
-            frame.cover(rect)
-            redactions.push(Redaction { kind: finding.kind, rect })
+            found.push(Redaction { kind: finding.kind, rect })
         }
     }
-    redactions
+    found
+}
+
+/// Two bands can see the same secret: that is one redaction, as large as both.
+priv fn add_redaction(mut redactions: Vec<Redaction>, found: Redaction) {
+    for index in 0..redactions.len() {
+        if redactions[index].rect.same_place(found.rect) {
+            redactions[index].rect = redactions[index].rect.union(found.rect)
+            return
+        }
+    }
+    redactions.push(found)
 }
 
 /// Counts per kind. The secrets themselves are never printed.

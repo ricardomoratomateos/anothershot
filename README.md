@@ -23,6 +23,9 @@ Detection is an aid, not a guarantee. It can miss a key that wraps over two line
 | `⌥⇧4` | An area |
 | `⌥⇧5` | A window |
 | `⌥⇧3` | The whole screen |
+| `⌥⇧6` | A scrolling area, as one tall image |
+
+For a scrolling area, select only the part that moves, scroll down slowly and press `↩`. Fixed headers and footers appear once.
 
 In the review window:
 
@@ -33,7 +36,7 @@ In the review window:
 - `⌘T` copies the text of the capture, without the hidden parts.
 - `⌘P` pins the capture above your other windows. Double-click it to close it.
 
-You can also clean an existing image:
+You can also clean an existing image, with the command inside `Bloodshot.app/Contents/MacOS`:
 
 ```sh
 ./bloodshot redact in.png out.png        # hide secrets
@@ -43,7 +46,7 @@ You can also clean an existing image:
 ## Let your agent see your screen, not your secrets
 
 ```sh
-claude mcp add bloodshot -- /absolute/path/to/bloodshot mcp
+claude mcp add bloodshot -- /Applications/Bloodshot.app/Contents/MacOS/bloodshot mcp
 ```
 
 | Tool | What the agent gets |
@@ -62,11 +65,14 @@ Secrets are covered before the image reaches the agent. If text recognition fail
 You need an Apple Silicon Mac with macOS 15.2 or newer, the Xcode Command Line Tools and [Blood](https://github.com/anomalyco/blood) 0.0.23.
 
 ```sh
-blood build bloodshot.main -o ./bloodshot
-./bloodshot
+./packaging/build_app.sh
+cp -R dist/Bloodshot.app /Applications/
+open /Applications/Bloodshot.app
 ```
 
-macOS asks for Screen Recording permission the first time. Until there is a packaged app, the permission belongs to the terminal you start it from. Allow it, then start Bloodshot again.
+macOS asks for Screen Recording permission the first time. Allow it, then open Bloodshot again. It lives in the menu bar, where you can also turn on **Open at login**.
+
+The app is signed ad hoc, so macOS asks for the permission again after every build. Set `SIGN_IDENTITY` to a certificate of yours to avoid that. There is no notarized download yet.
 
 ## How it is built
 
@@ -74,6 +80,7 @@ macOS asks for Screen Recording permission the first time. Until there is a pack
 - `application/`: the use cases: hide secrets and read text.
 - `infrastructure/`: the bridge to macOS and the MCP server.
 - `native/`: a thin Objective-C layer for ScreenCaptureKit, Vision and AppKit.
+- `packaging/`: the app bundle and its icon.
 
 ```sh
 blood check && blood lint && blood test

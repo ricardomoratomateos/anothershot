@@ -3,6 +3,7 @@
 #import <Carbon/Carbon.h>
 #import <QuartzCore/QuartzCore.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
+#import <ServiceManagement/ServiceManagement.h>
 #import <Vision/Vision.h>
 
 #include <math.h>
@@ -158,14 +159,32 @@ static void BSRequest(int32_t event) {
     BSWake();
 }
 
-@interface BSAppTarget : NSObject
+@interface BSAppTarget : NSObject <NSMenuItemValidation>
 - (void)capture:(NSMenuItem *)sender;
+- (void)toggleLogin:(id)sender;
 - (void)quit:(id)sender;
 @end
 
 @implementation BSAppTarget
 - (void)capture:(NSMenuItem *)sender {
     BSRequest((int32_t)sender.tag);
+}
+- (void)toggleLogin:(id)sender {
+    (void)sender;
+    SMAppService *service = SMAppService.mainAppService;
+    NSError *error = nil;
+    const BOOL ok = service.status == SMAppServiceStatusEnabled ? [service unregisterAndReturnError:&error]
+                                                                : [service registerAndReturnError:&error];
+    if (!ok) NSLog(@"bloodshot: open at login: %@", error.localizedDescription);
+    // macOS can hold the change until the user approves it there.
+    if (!ok || service.status == SMAppServiceStatusRequiresApproval) [SMAppService openSystemSettingsLoginItems];
+}
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if (item.action == @selector(toggleLogin:)) {
+        item.state = SMAppService.mainAppService.status == SMAppServiceStatusEnabled ? NSControlStateValueOn
+                                                                                     : NSControlStateValueOff;
+    }
+    return YES;
 }
 - (void)quit:(id)sender {
     (void)sender;
@@ -184,11 +203,17 @@ static const BSCommand BSCommands[] = {
     {BS_EVENT_CAPTURE, kVK_ANSI_4, @"Capture area ⌥⇧4"},
     {BS_EVENT_CAPTURE_WINDOW, kVK_ANSI_5, @"Capture window ⌥⇧5"},
     {BS_EVENT_CAPTURE_SCREEN, kVK_ANSI_3, @"Capture screen ⌥⇧3"},
+    {BS_EVENT_CAPTURE_SCROLL, kVK_ANSI_6, @"Capture scrolling area ⌥⇧6"},
 };
 static const size_t BSCommandCount = sizeof BSCommands / sizeof BSCommands[0];
 
 static BSAppTarget *BSTarget = nil;
 static NSStatusItem *BSStatus = nil;
+
+// Set while a scrolling capture runs: hotkeys then only finish or cancel it.
+static int32_t *BSScrollDecision = NULL;
+static const UInt32 BSScrollDoneKey = 100;
+static const UInt32 BSScrollCancelKey = 101;
 
 static OSStatus BSHotKeyPressed(EventHandlerCallRef next, EventRef event, void *context) {
     (void)next;
@@ -198,6 +223,12 @@ static OSStatus BSHotKeyPressed(EventHandlerCallRef next, EventRef event, void *
         const OSStatus status = GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID, NULL,
                                                   sizeof identifier, NULL, &identifier);
         if (status != noErr) return status;
+        if (BSScrollDecision) {
+            if (identifier.id == BSScrollDoneKey || identifier.id == BS_EVENT_CAPTURE_SCROLL) *BSScrollDecision = BS_SCROLL_DONE;
+            if (identifier.id == BSScrollCancelKey) *BSScrollDecision = BS_SCROLL_CANCELLED;
+            BSWake();
+            return noErr;
+        }
         BSRequest((int32_t)identifier.id);  // the hotkey id is the event value
     }
     return noErr;
@@ -233,6 +264,11 @@ static void BSCreateStatusItem(void) {
         item.tag = BSCommands[i].event;
     }
     [menu addItem:NSMenuItem.separatorItem];
+    if ([NSBundle.mainBundle.bundlePath hasSuffix:@".app"]) {
+        NSMenuItem *login = [menu addItemWithTitle:@"Open at login" action:@selector(toggleLogin:) keyEquivalent:@""];
+        login.target = BSTarget;
+        [menu addItem:NSMenuItem.separatorItem];
+    }
     NSMenuItem *quit = [menu addItemWithTitle:@"Quit Bloodshot" action:@selector(quit:) keyEquivalent:@""];
     quit.target = BSTarget;
     BSStatus.menu = menu;
@@ -277,6 +313,13 @@ int32_t bs_screen_access_granted(void) {
 int32_t bs_screen_access_request(void) {
     @autoreleasepool {
         return CGRequestScreenCaptureAccess() ? 1 : 0;
+    }
+}
+
+void bs_screen_access_open_settings(void) {
+    @autoreleasepool {
+        NSString *pane = @"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";
+        [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:pane]];
     }
 }
 
@@ -647,10 +690,12 @@ static SCShareableContent *BSShareableContent(BOOL onScreenOnly, NSDate *deadlin
     });
 }
 
-static id BSCaptureSized(SCContentFilter *filter, size_t width, size_t height, NSDate *deadline) {
+// `source` is in points, relative to the filter's content. CGRectNull = all of it.
+static id BSCaptureArea(SCContentFilter *filter, CGRect source, size_t width, size_t height, NSDate *deadline) {
     if (width == 0 || height == 0 || width > BSMaxSide || height > BSMaxSide) return nil;
 
     SCStreamConfiguration *configuration = [[SCStreamConfiguration alloc] init];
+    if (!CGRectIsNull(source)) configuration.sourceRect = source;
     configuration.width = width;
     configuration.height = height;
     configuration.captureResolution = SCCaptureResolutionBest;
@@ -667,6 +712,24 @@ static id BSCaptureSized(SCContentFilter *filter, size_t width, size_t height, N
                                   finish((__bridge id)image, error);
                                 }];
     });
+}
+
+static id BSCaptureSized(SCContentFilter *filter, size_t width, size_t height, NSDate *deadline) {
+    return BSCaptureArea(filter, CGRectNull, width, height, deadline);
+}
+
+// Everything on a display except Bloodshot's own windows.
+static SCContentFilter *BSDisplayFilter(SCShareableContent *content, CGDirectDisplayID displayID) {
+    SCDisplay *display = nil;
+    for (SCDisplay *candidate in content.displays) {
+        if (candidate.displayID == displayID) display = candidate;
+    }
+    if (!display) return nil;
+    NSMutableArray<SCRunningApplication *> *own = [NSMutableArray array];
+    for (SCRunningApplication *application in content.applications) {
+        if (application.processID == NSProcessInfo.processInfo.processIdentifier) [own addObject:application];
+    }
+    return [[SCContentFilter alloc] initWithDisplay:display excludingApplications:own exceptingWindows:@[]];
 }
 
 // Captures what the filter selects at the display's native pixel scale.
@@ -751,23 +814,189 @@ uint64_t bs_capture_screen(void) {
         const CGDirectDisplayID displayID = [screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
 
         NSDate *deadline = BSCaptureDeadline();
-        SCShareableContent *content = BSShareableContent(YES, deadline);
-        SCDisplay *display = nil;
-        for (SCDisplay *candidate in content.displays) {
-            if (candidate.displayID == displayID) display = candidate;
-        }
-        if (!display) return BSStoreCapture(nil);
-
-        NSMutableArray<SCRunningApplication *> *own = [NSMutableArray array];
-        for (SCRunningApplication *application in content.applications) {
-            if (application.processID == NSProcessInfo.processInfo.processIdentifier) [own addObject:application];
-        }
-        SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:display
-                                                     excludingApplications:own
-                                                          exceptingWindows:@[]];
+        SCContentFilter *filter = BSDisplayFilter(BSShareableContent(YES, deadline), displayID);
+        if (!filter) return BSStoreCapture(nil);
         return BSStoreCapture(BSCaptureFiltered(filter, deadline));
     }
 }
+
+#pragma mark - Scrolling capture
+
+@interface BSScrollSession : NSObject
+@property(nonatomic, strong) SCContentFilter *filter;
+@property(nonatomic) CGRect source;  // points, relative to the display
+@property(nonatomic) CGFloat scale;
+@property(nonatomic, strong) NSPanel *outline;
+@property(nonatomic, strong) NSPanel *bar;
+@property(nonatomic, strong) NSTextField *status;
+- (void)done:(id)sender;
+- (void)cancel:(id)sender;
+@end
+
+static BSScrollSession *BSScroll = nil;
+static int32_t BSScrollAnswer = BS_SCROLL_GO_ON;
+static EventHotKeyRef BSScrollKeys[2] = {NULL, NULL};
+
+@implementation BSScrollSession
+- (void)done:(id)sender {
+    (void)sender;
+    BSScrollAnswer = BS_SCROLL_DONE;
+}
+- (void)cancel:(id)sender {
+    (void)sender;
+    BSScrollAnswer = BS_SCROLL_CANCELLED;
+}
+@end
+
+static NSPanel *BSFloatingPanel(NSRect frame) {
+    NSPanel *panel = [[NSPanel alloc] initWithContentRect:frame
+                                                styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+                                                  backing:NSBackingStoreBuffered
+                                                    defer:NO];
+    panel.releasedWhenClosed = NO;
+    panel.level = NSStatusWindowLevel;
+    panel.hidesOnDeactivate = NO;
+    panel.opaque = NO;
+    panel.backgroundColor = NSColor.clearColor;
+    panel.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
+    return panel;
+}
+
+// The outline runs just outside `area` (AppKit coordinates).
+static NSPanel *BSScrollOutline(NSRect area) {
+    NSPanel *panel = BSFloatingPanel(NSInsetRect(area, -4, -4));
+    panel.ignoresMouseEvents = YES;
+    NSView *view = [[NSView alloc] initWithFrame:(NSRect){NSZeroPoint, panel.frame.size}];
+    view.wantsLayer = YES;
+    view.layer.borderColor = [NSColor colorWithWhite:1 alpha:0.9].CGColor;
+    view.layer.borderWidth = 3;
+    view.layer.cornerRadius = 6;
+    panel.contentView = view;
+    return panel;
+}
+
+// Below the area, above it, or over its bottom edge when it fills the screen.
+static NSPanel *BSScrollBar(BSScrollSession *session, NSRect area, NSRect visible) {
+    const NSSize size = NSMakeSize(430, 48);
+    CGFloat y = NSMinY(area) - size.height - 14;
+    if (y < NSMinY(visible)) y = NSMaxY(area) + 14;
+    if (y + size.height > NSMaxY(visible)) y = MAX(NSMinY(visible), NSMinY(area)) + 14;
+    const CGFloat x = MIN(MAX(NSMidX(area) - size.width / 2, NSMinX(visible) + 8), NSMaxX(visible) - size.width - 8);
+    NSPanel *panel = BSFloatingPanel(NSMakeRect(floor(x), floor(y), size.width, size.height));
+    NSVisualEffectView *root = [[NSVisualEffectView alloc] initWithFrame:(NSRect){NSZeroPoint, size}];
+    root.material = NSVisualEffectMaterialHUDWindow;
+    root.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+    root.state = NSVisualEffectStateActive;
+    root.wantsLayer = YES;
+    root.layer.cornerRadius = size.height / 2;
+    root.layer.masksToBounds = YES;
+
+    CGFloat right = size.width - 10;
+    NSArray<NSArray *> *actions = @[ @[ @"Done ↩", @"done:" ], @[ @"Cancel esc", @"cancel:" ] ];
+    for (NSArray<NSString *> *action in actions) {
+        NSButton *button = [NSButton buttonWithTitle:action[0] target:session action:NSSelectorFromString(action[1])];
+        if (@available(macOS 26.0, *)) button.bezelStyle = NSBezelStyleGlass;
+        [button sizeToFit];
+        right -= button.frame.size.width;
+        [button setFrameOrigin:NSMakePoint(right, floor((size.height - button.frame.size.height) / 2))];
+        [root addSubview:button];
+        right -= 6;
+    }
+    NSTextField *status = [NSTextField labelWithString:@"Scroll down slowly"];
+    status.font = [NSFont monospacedDigitSystemFontOfSize:13 weight:NSFontWeightMedium];
+    status.lineBreakMode = NSLineBreakByTruncatingTail;
+    status.frame = NSMakeRect(20, floor((size.height - 17) / 2), right - 28, 17);
+    [root addSubview:status];
+    session.status = status;
+    panel.contentView = root;
+    panel.hasShadow = YES;
+    return panel;
+}
+
+int32_t bs_scroll_begin(const BsRect *region) {
+    if (!region || BSScroll || !(region->w >= 1) || !(region->h >= 1)) return 0;
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        const CGFloat primary = NSScreen.screens.firstObject.frame.size.height;
+        const NSRect chosen = NSMakeRect(region->x, primary - region->y - region->h, region->w, region->h);
+        // One display only: the one with the centre of the area.
+        NSScreen *screen = nil;
+        for (NSScreen *candidate in NSScreen.screens) {
+            if (NSPointInRect(NSMakePoint(NSMidX(chosen), NSMidY(chosen)), candidate.frame)) screen = candidate;
+        }
+        if (!screen) return 0;
+        const NSRect area = NSIntersectionRect(chosen, screen.frame);
+        BSScrollSession *session = [[BSScrollSession alloc] init];
+        session.source = CGRectMake(area.origin.x - screen.frame.origin.x, NSMaxY(screen.frame) - NSMaxY(area),
+                                    area.size.width, area.size.height);
+        session.outline = BSScrollOutline(area);
+        session.bar = BSScrollBar(session, area, screen.visibleFrame);
+        // Shown before the filter is made: Bloodshot is only excluded once it has windows on screen.
+        [session.outline orderFrontRegardless];
+        [session.bar orderFrontRegardless];
+        BSRestoreFrontApp();  // the app below has to receive the scrolling
+        BSPumpFor(BSRepaintDelay);
+        const CGDirectDisplayID displayID = [screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
+        session.filter = BSDisplayFilter(BSShareableContent(YES, BSCaptureDeadline()), displayID);
+        session.scale = session.filter.pointPixelScale;
+        if (!session.filter) {
+            [session.outline orderOut:nil];
+            [session.bar orderOut:nil];
+            return 0;
+        }
+        BSScroll = session;
+        BSScrollAnswer = BS_SCROLL_GO_ON;
+        BSScrollDecision = &BSScrollAnswer;
+        // Plain keys, taken only while the capture runs, because Bloodshot has no focus.
+        const UInt32 keys[2][2] = {{kVK_Return, BSScrollDoneKey}, {kVK_Escape, BSScrollCancelKey}};
+        for (size_t i = 0; i < 2; i++) {
+            const EventHotKeyID identifier = {.signature = 'BSht', .id = keys[i][1]};
+            RegisterEventHotKey(keys[i][0], 0, identifier, GetApplicationEventTarget(), 0, &BSScrollKeys[i]);
+        }
+        return 1;
+    }
+}
+
+uint64_t bs_scroll_capture(void) {
+    if (!BSScroll) return 0;
+    @autoreleasepool {
+        id image = BSCaptureArea(BSScroll.filter, BSScroll.source,
+                                 (size_t)llround(BSScroll.source.size.width * BSScroll.scale),
+                                 (size_t)llround(BSScroll.source.size.height * BSScroll.scale), BSCaptureDeadline());
+        return image ? BSStore([[BSImage alloc] initWithCGImage:(__bridge CGImageRef)image]) : 0;
+    }
+}
+
+int32_t bs_scroll_poll(uint32_t rows, int32_t lost) {
+    if (!BSScroll || BSPendingQuit) return BS_SCROLL_CANCELLED;
+    @autoreleasepool {
+        NSString *text = lost ? @"Too fast. Scroll back up" : [NSString stringWithFormat:@"Scroll down · %u px", rows];
+        if (![BSScroll.status.stringValue isEqualToString:text]) {
+            BSScroll.status.stringValue = text;
+            BSScroll.status.textColor = lost ? NSColor.systemOrangeColor : NSColor.labelColor;
+        }
+        BSPumpFor(0.01);
+        BSPendingCapture = 0;  // one capture at a time
+        return BSScrollAnswer;
+    }
+}
+
+void bs_scroll_end(void) {
+    if (!BSScroll) return;
+    @autoreleasepool {
+        BSScrollDecision = NULL;
+        for (size_t i = 0; i < 2; i++) {
+            if (BSScrollKeys[i]) UnregisterEventHotKey(BSScrollKeys[i]);
+            BSScrollKeys[i] = NULL;
+        }
+        [BSScroll.outline orderOut:nil];
+        [BSScroll.bar orderOut:nil];
+        BSScroll = nil;
+    }
+}
+
+#pragma mark - Images
 
 uint32_t bs_image_width(uint64_t image) {
     @autoreleasepool {
@@ -1467,10 +1696,12 @@ static BSPreviewWindow *BSCreatePreview(CGImageRef image, uint32_t hidden, NSRec
     const CGFloat maxHeight = visible.size.height * 0.8 - padding * 2 - barHeight - titleBar;
     const CGFloat pointsWide = (CGImageGetWidth(image) + backdrops->margin * 2.0) / scale;
     const CGFloat pointsHigh = (CGImageGetHeight(image) + backdrops->margin * 2.0) / scale;
-    const CGFloat fit = MIN(1.0, MIN(maxWidth / pointsWide, maxHeight / pointsHigh));
+    // A tall capture keeps a readable width and scrolls: nobody can check a thumbnail for secrets.
+    const BOOL scrolls = pointsHigh > maxHeight && pointsHigh > pointsWide * 1.8;
+    const CGFloat fit = MIN(1.0, scrolls ? MIN(maxWidth, 820) / pointsWide : MIN(maxWidth / pointsWide, maxHeight / pointsHigh));
     const NSSize shown = NSMakeSize(MAX(1, floor(pointsWide * fit)), MAX(1, floor(pointsHigh * fit)));
     const NSSize content = NSMakeSize(ceil(MAX(minWidth, shown.width + padding * 2)),
-                                      ceil(shown.height + 8 + padding + barHeight + titleBar));
+                                      ceil((scrolls ? maxHeight : shown.height) + 8 + padding + barHeight + titleBar));
 
     window.releasedWhenClosed = NO;
     window.delegate = window;
@@ -1496,8 +1727,25 @@ static BSPreviewWindow *BSCreatePreview(CGImageRef image, uint32_t hidden, NSRec
     root.state = NSVisualEffectStateActive;
 
     // `shown` is the whole card; the capture sits inside its margin.
-    const NSRect cardFrame = NSMakeRect(floor((content.width - shown.width) / 2), barHeight + 8,
-                                        shown.width, shown.height);
+    NSView *stage = root;
+    if (scrolls) {
+        NSScrollView *scroll = [[NSScrollView alloc]
+            initWithFrame:NSMakeRect(floor((content.width - shown.width) / 2), barHeight + 8, shown.width, maxHeight)];
+        scroll.drawsBackground = NO;
+        scroll.hasVerticalScroller = YES;
+        scroll.scrollerStyle = NSScrollerStyleOverlay;
+        scroll.wantsLayer = YES;
+        scroll.layer.cornerRadius = 10;
+        scroll.layer.masksToBounds = YES;
+        stage = [[NSView alloc] initWithFrame:(NSRect){NSZeroPoint, shown}];
+        scroll.documentView = stage;
+        [root addSubview:scroll];
+        [scroll.contentView scrollToPoint:NSMakePoint(0, shown.height - maxHeight)];  // the top
+        [scroll reflectScrolledClipView:scroll.contentView];
+    }
+    const NSRect cardFrame = scrolls ? (NSRect){NSZeroPoint, shown}
+                                     : NSMakeRect(floor((content.width - shown.width) / 2), barHeight + 8,
+                                                  shown.width, shown.height);
     const CGFloat pixel = fit / scale;
     const CGFloat inset = backdrops->margin * pixel;
     const NSRect imageFrame = NSInsetRect(cardFrame, inset, inset);
@@ -1508,7 +1756,7 @@ static BSPreviewWindow *BSCreatePreview(CGImageRef image, uint32_t hidden, NSRec
     card.contentsGravity = kCAGravityResize;
     card.cornerRadius = 10;
     card.masksToBounds = YES;
-    [root addSubview:cardView];
+    [stage addSubview:cardView];
     window.card = card;
     window.backdropImages = backdropImages;
     window.swatches = swatches;
@@ -1539,7 +1787,7 @@ static BSPreviewWindow *BSCreatePreview(CGImageRef image, uint32_t hidden, NSRec
     *outPicture = picture;
     window.picture = picture;
     window.label = label;
-    [root addSubview:shadow];
+    [stage addSubview:shadow];
 
     [label setFrameOrigin:NSMakePoint(margin, floor((barHeight - label.frame.size.height) / 2))];
     [root addSubview:label];
@@ -1821,7 +2069,7 @@ uint64_t bs_window_list(uint8_t *out, size_t out_len) {
     }
 }
 
-void bs_flash_notice(const uint8_t *text, size_t len) {
+void bs_flash_notice(const uint8_t *text, size_t len, int32_t kind) {
     static NSPanel *panel = nil;
     if (!text || len == 0) return;
     @autoreleasepool {
@@ -1835,7 +2083,7 @@ void bs_flash_notice(const uint8_t *text, size_t len) {
         NSTextField *label = [NSTextField labelWithString:message];
         label.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
         [label sizeToFit];
-        NSImageView *icon = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:@"eye"
+        NSImageView *icon = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:kind == BS_NOTICE_AGENT ? @"eye" : @"exclamationmark.triangle"
                                                                      accessibilityDescription:nil]];
         icon.contentTintColor = NSColor.labelColor;
         const CGFloat height = 40;
@@ -1844,20 +2092,8 @@ void bs_flash_notice(const uint8_t *text, size_t len) {
         [label setFrameOrigin:NSMakePoint(44, floor((height - label.frame.size.height) / 2))];
 
         const NSRect visible = screen.visibleFrame;
-        panel = [[NSPanel alloc]
-            initWithContentRect:NSMakeRect(floor(NSMidX(visible) - width / 2), NSMaxY(visible) - height - 12, width, height)
-                      styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
-                        backing:NSBackingStoreBuffered
-                          defer:NO];
-        panel.releasedWhenClosed = NO;
-        panel.level = NSStatusWindowLevel;
-        panel.hidesOnDeactivate = NO;
+        panel = BSFloatingPanel(NSMakeRect(floor(NSMidX(visible) - width / 2), NSMaxY(visible) - height - 12, width, height));
         panel.ignoresMouseEvents = YES;
-        panel.opaque = NO;
-        panel.backgroundColor = NSColor.clearColor;
-        panel.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
-        panel.collectionBehavior =
-            NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
         // Drawn with a plain layer: a visual effect view would outlive the fade.
         NSView *pill = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, width, height)];
         pill.wantsLayer = YES;
@@ -1873,7 +2109,7 @@ void bs_flash_notice(const uint8_t *text, size_t len) {
         CAKeyframeAnimation *fade = [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
         fade.values = @[ @0, @1, @1, @0 ];
         fade.keyTimes = @[ @0, @0.08, @0.8, @1 ];
-        fade.duration = 2.4;
+        fade.duration = kind == BS_NOTICE_AGENT ? 2.4 : 5;
         pill.layer.opacity = 0;
         [pill.layer addAnimation:fade forKey:@"fade"];
         [CATransaction flush];

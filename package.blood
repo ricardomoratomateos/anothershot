@@ -16,7 +16,7 @@ Package {
             c_sources: ["native/bloodshot_mac.m"]
             include_dirs: ["native"]
             c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra"]
-            frameworks: ["AppKit", "Foundation", "Carbon", "CoreGraphics", "CoreMedia", "ScreenCaptureKit", "Vision", "QuartzCore"]
+            frameworks: ["AppKit", "Foundation", "Carbon", "CoreGraphics", "CoreMedia", "ScreenCaptureKit", "Vision", "QuartzCore", "ServiceManagement"]
         }
     }
 }

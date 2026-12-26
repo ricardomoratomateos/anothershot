@@ -35,3 +35,17 @@ test "covers the secret and nothing else" {
         assert red_at(frame, 20, 9) == 200
     }
 }
+
+test "a tall capture is read in bands" {
+    let lines: Vec<str> = ["mail jane@example.com now"]
+    provide { TextRecognizer.Fake(move lines) } {
+        // The fake sees the line at the top of every band: rows 5..13 of bands 0 and 2160.
+        let frame = bloodshot.domain.Frame.of(100, 4000, Vec.filled(100 * 4000 * 4, 200))?
+        let redactions = redact_capture(mut frame)?
+        assert redactions.len() == 2
+        assert red_at(frame, 20, 9) != 200
+        assert red_at(frame, 20, 2169) != 200
+        // The second band starts in the overlap, where the first one answers for the text.
+        assert read_text(frame)? == "mail jane@example.com now"
+    }
+}

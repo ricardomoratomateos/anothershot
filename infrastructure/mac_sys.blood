@@ -25,6 +25,12 @@ pub struct BsMark {
     pub number: u32
 }
 
+pub const BS_SCROLL_GO_ON: i32 = 0
+pub const BS_SCROLL_DONE: i32 = 1
+
+pub const BS_NOTICE_AGENT: i32 = 0
+pub const BS_NOTICE_PROBLEM: i32 = 1
+
 @repr(C) @derive(Copy)
 pub struct BsRect {
     pub x: f64
@@ -47,12 +53,17 @@ pub extern service MacSys {
     fn next_event() -> i32 = "bs_next_event"
     fn screen_access_granted() -> i32 = "bs_screen_access_granted"
     fn screen_access_request() -> i32 = "bs_screen_access_request"
+    fn screen_access_open_settings() = "bs_screen_access_open_settings"
     fn select_region(mut out: BsRect) -> i32 = "bs_select_region"
     fn select_window(mut out_window_id: u32) -> i32 = "bs_select_window"
     fn capture_region(area: BsRect) -> u64 = "bs_capture_region"
     fn capture_window(window_id: u32) -> u64 = "bs_capture_window"
     fn capture_screen() -> u64 = "bs_capture_screen"
     fn capture_wallpaper(width: u32, height: u32) -> u64 = "bs_capture_wallpaper"
+    fn scroll_begin(area: BsRect) -> i32 = "bs_scroll_begin"
+    fn scroll_capture() -> u64 = "bs_scroll_capture"
+    fn scroll_poll(rows: u32, lost: i32) -> i32 = "bs_scroll_poll"
+    fn scroll_end() = "bs_scroll_end"
     fn image_width(image: u64) -> u32 = "bs_image_width"
     fn image_height(image: u64) -> u32 = "bs_image_height"
     fn image_copy_rgba(image: u64, mut out: [u8]) -> u64 = "bs_image_copy_rgba"
@@ -70,7 +81,7 @@ pub extern service MacSys {
     fn review_close() -> i32 = "bs_review_close"
     fn pin_image(rgba: [u8], width: u32, height: u32) -> i32 = "bs_pin_image"
     fn window_list(mut out: [u8]) -> u64 = "bs_window_list"
-    fn flash_notice(text: [u8]) = "bs_flash_notice"
+    fn flash_notice(text: [u8], kind: i32) = "bs_flash_notice"
     fn clipboard_write_text(text: [u8]) -> i32 = "bs_clipboard_write_text"
     fn clipboard_write_png(png: [u8]) -> i32 = "bs_clipboard_write_png"
 }

@@ -1,0 +1,43 @@
+namespace bloodshot.domain
+
+/// A page where every row has its own colour, except for a blank stretch.
+priv fn page_row(row: u64) -> u8 {
+    if row >= 90 && row < 110 { 255 } else { (row * 37 % 251).to_u8() }
+}
+
+/// What a window 200 rows tall shows after scrolling, with a fixed header and footer.
+priv fn view_at(offset: u64, header: u64, footer: u64) -> Frame fails { BadFrame } {
+    let pixels: Vec<u8> = []
+    for row in 0..200u64 {
+        let value: u8 = if row < header { 11 } else if row >= 200 - footer { 22 } else { page_row(row + offset) }
+        for _ in 0..240u64 { pixels.push(value) }
+    }
+    Frame.of(60, 200, move pixels)?
+}
+
+test "joins views into the page that was scrolled" {
+    let stitch = ScrollStitch.new(view_at(0, 0, 0)?)
+    assert stitch.add(view_at(70, 0, 0)?) == StitchStep.Added(70)
+    assert stitch.add(view_at(70, 0, 0)?) == StitchStep.Unchanged
+    assert stitch.add(view_at(75, 0, 0)?) == StitchStep.Added(5)
+    let page = stitch.finish()?
+    assert page.height == 275
+    for row in 0..275u64 { assert page.pixels[row * 60 * 4] == page_row(row) }
+}
+
+test "keeps a fixed header and footer once" {
+    let stitch = ScrollStitch.new(view_at(0, 20, 10)?)
+    assert stitch.add(view_at(40, 20, 10)?) == StitchStep.Added(40)
+    assert stitch.add(view_at(65, 20, 10)?) == StitchStep.Added(25)
+    let page = stitch.finish()?
+    assert page.height == 265
+    assert page.pixels[19 * 60 * 4] == 11
+    for row in 20..255u64 { assert page.pixels[row * 60 * 4] == page_row(row) }
+    assert page.pixels[255 * 60 * 4] == 22
+}
+
+test "a jump with no overlap is lost, and going back recovers" {
+    let stitch = ScrollStitch.new(view_at(0, 0, 0)?)
+    assert stitch.add(view_at(1000, 0, 0)?) == StitchStep.Lost
+    assert stitch.add(view_at(50, 0, 0)?) == StitchStep.Added(50)
+}

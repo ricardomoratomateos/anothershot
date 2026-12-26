@@ -76,12 +76,12 @@ priv fn answer(call: mcp.Tool.Call) -> mcp.Tool.Result needs { std.sys.Fs, MacSy
         if call.name == "capture_window" {
             let args = call.decode<CaptureWindowArgs>()?
             let frame = frame_from(MacSys.capture_window(args.window_id))?
-            MacSys.flash_notice("An agent captured a window")
+            MacSys.flash_notice("An agent captured a window", BS_NOTICE_AGENT)
             return redacted_result(move frame)?
         }
         if call.name == "capture_screen" {
             let frame = frame_from(MacSys.capture_screen())?
-            MacSys.flash_notice("An agent captured your screen")
+            MacSys.flash_notice("An agent captured your screen", BS_NOTICE_AGENT)
             return redacted_result(move frame)?
         }
         mcp.Tool.Result.error("Unknown tool")
