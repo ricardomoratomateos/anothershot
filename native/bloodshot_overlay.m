@@ -127,7 +127,7 @@ static void BSTakeStill(NSScreen *screen, void (^finish)(BSStill *still)) {
 @property(nonatomic) BOOL accepted;
 @property(nonatomic) BOOL picksWindow;
 @property(nonatomic) BOOL switches;      // Space changes between an area and a window
-@property(nonatomic) BOOL offersScreen;  // Enter picks the whole display
+@property(nonatomic) BOOL records;       // for a video: a whole display is a target of its own
 @property(nonatomic) BOOL pickedScreen;
 @property(nonatomic) BOOL freezes;       // the overlay shows the screen as it was
 @property(nonatomic) uint32_t windowID;  // window under the pointer, 0 = none
@@ -241,11 +241,64 @@ static void BSHighlightWindow(BSSelection *selection, NSPoint mouse) {
     NSFrameRectWithWidth(NSInsetRect(middle, -2, -2), 1);
     [NSColor.whiteColor setFill];
     NSFrameRectWithWidth(NSInsetRect(middle, -1, -1), 1);
-    const NSSize size = [hex sizeWithAttributes:BSWords(12)];
-    [hex drawAtPoint:NSMakePoint(NSMidX(box) - size.width / 2, (BSLoupeCaption - size.height) / 2) withAttributes:BSWords(12)];
+    NSMutableAttributedString *caption = [[NSMutableAttributedString alloc] initWithString:hex attributes:BSWords(12)];
+    NSMutableDictionary *quiet = BSWords(11).mutableCopy;
+    quiet[NSForegroundColorAttributeName] = [NSColor colorWithWhite:1 alpha:0.5];
+    [caption appendAttributedString:[[NSAttributedString alloc] initWithString:@"  C copy" attributes:quiet]];
+    const NSSize size = caption.size;
+    [caption drawAtPoint:NSMakePoint(NSMidX(box) - size.width / 2, (BSLoupeCaption - size.height) / 2)];
     [NSGraphicsContext restoreGraphicsState];
     [[NSColor colorWithWhite:1 alpha:0.6] setStroke];
     [frame stroke];
+}
+@end
+
+// What to pick, at the bottom of the display. Every button has a key too.
+@interface BSModeBar : NSView
+@property(nonatomic, strong) BSPill *areaMode, *windowMode, *screenMode, *last, *close;
+- (void)pickWindow:(BOOL)window offersLast:(BOOL)offersLast;
+@end
+
+@implementation BSModeBar {
+    BOOL _built, _picksWindow, _offersLast;
+}
+- (instancetype)initWithTarget:(id)target {
+    if (!(self = [super initWithFrame:NSZeroRect])) return nil;
+    self.wantsLayer = YES;
+    self.layer.backgroundColor = [NSColor colorWithSRGBRed:0.09 green:0.09 blue:0.11 alpha:0.96].CGColor;
+    self.layer.cornerRadius = 22;
+    self.layer.borderWidth = 1;
+    self.layer.borderColor = [NSColor colorWithWhite:1 alpha:0.14].CGColor;
+    _areaMode = BSMakePill(@"Area", nil, BSPillPlain, target, @selector(pickAreaMode:));
+    _windowMode = BSMakePill(@"Window", nil, BSPillPlain, target, @selector(pickWindowMode:));
+    _screenMode = BSMakePill(@"Screen  ↩", @"display", BSPillPlain, target, @selector(pickScreen:));
+    _last = BSMakePill(@"Last area  R", @"arrow.counterclockwise", BSPillPlain, target, @selector(pickLastArea));
+    _close = BSRoundPill(@"xmark", @"Cancel (esc)", BSPillPlain, target, @selector(cancelOperation:));
+    for (BSPill *pill in @[ _areaMode, _windowMode, _screenMode, _last, _close ]) {
+        pill.refusesFirstResponder = YES;
+        [self addSubview:pill];
+    }
+    return self;
+}
+- (void)pickWindow:(BOOL)window offersLast:(BOOL)offersLast {
+    if (_built && window == _picksWindow && offersLast == _offersLast) return;
+    _built = YES;
+    _picksWindow = window;
+    _offersLast = offersLast;
+    [self.areaMode showTitle:window ? @"Area  space" : @"Area" symbol:@"rectangle.dashed" style:window ? BSPillPlain : BSPillOn];
+    [self.windowMode showTitle:window ? @"Window" : @"Window  space" symbol:@"macwindow" style:window ? BSPillOn : BSPillPlain];
+    self.last.hidden = !offersLast;
+    CGFloat x = 7;
+    for (BSPill *pill in @[ self.areaMode, self.windowMode, self.screenMode, self.last, self.close ]) {
+        if (pill.hidden) continue;
+        pill.frame = (NSRect){NSMakePoint(x, 7), pill.intrinsicContentSize};
+        x = NSMaxX(pill.frame) + 6;
+    }
+    [self setFrameSize:NSMakeSize(x + 1, 44)];
+}
+// Clicks between the buttons do not start an area.
+- (void)mouseDown:(NSEvent *)event {
+    (void)event;
 }
 @end
 
@@ -259,7 +312,7 @@ static void BSHighlightWindow(BSSelection *selection, NSPoint mouse) {
 @property(nonatomic, copy) NSArray<CALayer *> *shades;
 @property(nonatomic, strong) CALayer *edge;
 @property(nonatomic, strong) BSLabel *measure;
-@property(nonatomic, strong) BSLabel *hint;
+@property(nonatomic, strong) BSModeBar *modes;
 @property(nonatomic, strong) BSLoupe *loupe;
 - (void)refresh;
 @end
@@ -295,12 +348,9 @@ static void BSHighlightWindow(BSSelection *selection, NSPoint mouse) {
     _measure.fontSize = 11;
     _measure.radius = 4;
     _measure.padding = NSMakeSize(6, 3);
-    _hint = [[BSLabel alloc] initWithFrame:NSZeroRect];
-    _hint.fontSize = 14;
-    _hint.radius = 18;
-    _hint.padding = NSMakeSize(20, 10);
+    _modes = [[BSModeBar alloc] initWithTarget:self];
     _loupe = [[BSLoupe alloc] initWithFrame:NSMakeRect(0, 0, BSLoupeCells * BSLoupeCell, BSLoupeCells * BSLoupeCell + BSLoupeCaption)];
-    for (NSView *view in @[ _measure, _hint, _loupe ]) {
+    for (NSView *view in @[ _measure, _modes, _loupe ]) {
         view.hidden = YES;
         [self addSubview:view];
     }
@@ -348,27 +398,24 @@ static void BSHighlightWindow(BSSelection *selection, NSPoint mouse) {
         if (y < 0) y = NSMinY(local) + 6;
         [self.measure setFrameOrigin:NSMakePoint(floor(MAX(4, MIN(NSMaxX(local) - size.width, NSMaxX(self.bounds) - size.width - 4))), floor(y))];
     }
-    [self refreshHint];
+    [self refreshModes];
     [self refreshLoupe];
     [CATransaction commit];
 }
-- (void)refreshHint {
+- (void)refreshModes {
     BSSelection *selection = self.selection;
-    self.hint.hidden = !selection.switches || selection.dragging;
-    if (self.hint.hidden) return;
-    const BOOL window = selection.picksWindow;
-    NSMutableArray<NSString *> *parts = [NSMutableArray arrayWithObject:window ? @"Click a window" : @"Drag an area"];
-    [parts addObject:window ? @"space  Area" : @"space  Window"];
-    if (!NSIsEmptyRect(BSLastArea)) [parts addObject:@"R  Last area"];
-    if (selection.freezes && !window) [parts addObject:@"C  Copy color"];
-    if (selection.offersScreen) [parts addObject:@"↩  Whole screen"];
-    [parts addObject:@"esc  Cancel"];
-    [self.hint show:[parts componentsJoinedByString:@"    "]];
-    [self.hint setFrameOrigin:NSMakePoint(floor(NSMidX(self.bounds) - self.hint.frame.size.width / 2), 110)];
+    // Without a selection the overlay is only getting ready, and draws the buttons ahead.
+    self.modes.hidden = selection && (!selection.switches || selection.dragging);
+    if (self.modes.hidden) return;
+    [self.modes pickWindow:selection.picksWindow offersLast:!NSIsEmptyRect(BSLastArea)];
+    [self.modes setFrameOrigin:NSMakePoint(floor(NSMidX(self.bounds) - self.modes.frame.size.width / 2), 96)];
+}
+- (BOOL)pointsAtModes {
+    return !self.modes.hidden && NSPointInRect(self.pointerInView, self.modes.frame);
 }
 - (void)refreshLoupe {
     const NSPoint at = self.pointerInView;
-    self.loupe.hidden = !self.still || self.selection.picksWindow || !NSPointInRect(at, self.bounds);
+    self.loupe.hidden = !self.still || self.selection.picksWindow || !NSPointInRect(at, self.bounds) || self.pointsAtModes;
     if (self.loupe.hidden) return;
     const CGFloat scale = self.still.size.width / self.bounds.size.width;
     self.loupe.pixel = CGPointMake(floor(at.x * scale), floor((self.bounds.size.height - at.y) * scale));
@@ -400,11 +447,15 @@ static void BSHighlightWindow(BSSelection *selection, NSPoint mouse) {
 }
 - (void)cursorUpdate:(NSEvent *)event {
     (void)event;
-    [NSCursor.crosshairCursor set];
+    [self showCursor];
+}
+- (void)showCursor {
+    [self.pointsAtModes ? NSCursor.arrowCursor : NSCursor.crosshairCursor set];
 }
 - (void)mouseMoved:(NSEvent *)event {
-    [NSCursor.crosshairCursor set];
+    [self showCursor];
     if (self.selection.picksWindow) {
+        if (self.pointsAtModes) return;
         BSHighlightWindow(self.selection, [self globalPoint:event]);
     } else {
         for (BSOverlayView *view in self.selection.views) [view refreshLoupe];
@@ -474,17 +525,35 @@ static void BSHighlightWindow(BSSelection *selection, NSPoint mouse) {
         for (BSOverlayView *view in selection.views) [view copyColor];
     }
     if (event.keyCode == kVK_Space && selection.switches && !event.isARepeat) {
-        selection.picksWindow = !selection.picksWindow;
-        selection.windowID = 0;
-        selection.rect = NSZeroRect;
-        if (selection.picksWindow) BSHighlightWindow(selection, NSEvent.mouseLocation);
-        [selection redraw];
+        [self pickMode:!selection.picksWindow];
     }
-    if ((event.keyCode == kVK_Return || event.keyCode == kVK_ANSI_KeypadEnter) && selection.offersScreen) {
-        selection.pickedScreen = YES;
-        selection.accepted = YES;
-        selection.done = YES;
-    }
+    if ((event.keyCode == kVK_Return || event.keyCode == kVK_ANSI_KeypadEnter) && selection.switches) [self pickScreen:nil];
+}
+- (void)pickMode:(BOOL)window {
+    BSSelection *selection = self.selection;
+    selection.picksWindow = window;
+    selection.windowID = 0;
+    selection.rect = NSZeroRect;
+    if (window && !self.pointsAtModes) BSHighlightWindow(selection, NSEvent.mouseLocation);
+    [selection redraw];
+}
+- (void)pickAreaMode:(id)sender {
+    (void)sender;
+    [self pickMode:NO];
+}
+- (void)pickWindowMode:(id)sender {
+    (void)sender;
+    [self pickMode:YES];
+}
+- (void)pickScreen:(id)sender {
+    (void)sender;
+    BSSelection *selection = self.selection;
+    selection.picksWindow = NO;
+    selection.pickedScreen = YES;
+    selection.rect = BSScreenUnderPointer().frame;
+    selection.accepted = YES;
+    selection.done = YES;
+    BSWake();
 }
 - (void)cancelOperation:(id)sender {
     (void)sender;
@@ -505,6 +574,7 @@ static void BSHighlightWindow(BSSelection *selection, NSPoint mouse) {
     self.selection.rect = BSLastArea;
     self.selection.accepted = YES;
     self.selection.done = YES;
+    BSWake();
 }
 // Moves the pointer by hand, for an exact edge.
 - (void)nudge:(unsigned short)key by:(CGFloat)step {
@@ -582,9 +652,11 @@ static void BSMakeFilters(void) {
         panel.ignoresMouseEvents = YES;
         [(BSOverlayView *)panel.contentView refresh];
         [panel orderFrontRegardless];
+        [panel displayIfNeeded];
     }
     [CATransaction flush];
-    SCShareableContent *content = BSShareableContent(YES, [NSDate dateWithTimeIntervalSinceNow:BSStillTimeout]);
+    // All windows, not only the visible ones: opened from Finder, macOS leaves the unseen overlays out.
+    SCShareableContent *content = BSShareableContent(NO, [NSDate dateWithTimeIntervalSinceNow:BSStillTimeout]);
     for (NSPanel *panel in panels) {
         [panel orderOut:nil];
         panel.alphaValue = 1;
@@ -596,6 +668,7 @@ static void BSMakeFilters(void) {
         found |= application.processID == NSProcessInfo.processInfo.processIdentifier;
     }
     BSFilters = [NSMutableDictionary dictionary];
+    if (!found) NSLog(@"bloodshot: the screen cannot be frozen: %@", content ? @"Bloodshot is not listed" : @"no answer");
     if (!found) return;  // the overlay would be in its own picture
     for (NSScreen *screen in NSScreen.screens) {
         SCContentFilter *filter = BSDisplayFilter(content, BSDisplayOf(screen));
@@ -707,7 +780,7 @@ static BOOL BSRunOverlay(BSSelection *selection) {
     [NSCursor pop];
     for (NSPanel *panel in panels) [panel orderOut:nil];
     [CATransaction flush];
-    if (selection.accepted && !selection.picksWindow && !selection.pickedScreen) selection.picture = BSCutStill(selection);
+    if (selection.accepted && !selection.picksWindow && !selection.records) selection.picture = BSCutStill(selection);
     for (BSOverlayView *view in selection.views) [view freeze:nil];  // the picture of a display is large
     [CATransaction flush];
     BSPendingCapture = 0;  // A hotkey press during selection is not a second request.
@@ -749,15 +822,14 @@ int32_t bs_select_target(int32_t offers_screen, BsTarget *out) {
         [NSApplication sharedApplication];
         BSSelection *selection = [[BSSelection alloc] init];
         selection.switches = YES;
-        selection.offersScreen = offers_screen != 0;
-        selection.freezes = !selection.offersScreen;
+        selection.records = offers_screen != 0;
+        selection.freezes = !selection.records;
         if (!BSRunOverlay(selection)) return 0;
-        const NSRect rect = selection.pickedScreen ? BSScreenUnderPointer().frame : selection.rect;
-        out->area = BSToCoreGraphics(rect, selection.primaryHeight);
-        out->kind = selection.pickedScreen ? BS_TARGET_SCREEN : selection.picksWindow ? BS_TARGET_WINDOW : BS_TARGET_AREA;
+        out->area = BSToCoreGraphics(selection.rect, selection.primaryHeight);
+        out->kind = selection.pickedScreen && selection.records ? BS_TARGET_SCREEN : selection.picksWindow ? BS_TARGET_WINDOW : BS_TARGET_AREA;
         out->window_id = out->kind == BS_TARGET_WINDOW ? selection.windowID : 0;
         out->picture = out->kind == BS_TARGET_AREA ? selection.picture : 0;
-        if (out->kind == BS_TARGET_AREA) BSLastArea = selection.rect;
+        if (out->kind == BS_TARGET_AREA && !selection.pickedScreen) BSLastArea = selection.rect;
         // Only what is captured live has to wait for the overlay to leave the screen.
         if (out->kind != BS_TARGET_WINDOW && !out->picture) BSPumpFor(BSRepaintDelay);
         return 1;

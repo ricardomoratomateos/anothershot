@@ -70,7 +70,7 @@ typedef struct {
 } BsTarget;
 // The area overlay, where Space changes to picking a window and back, R picks the last area again,
 // C copies the color under the pointer and closes, and the arrows move the pointer by one point
-// (ten with Shift). With `offers_screen`, Enter picks the display under the pointer. Without it the
+// (ten with Shift). Enter picks the display under the pointer: with `offers_screen` as a target of its own. Without it the
 // screen is frozen while the user picks, and an area comes with its picture. 1 = selected, 0 = cancelled.
 int32_t bs_select_target(int32_t offers_screen, BsTarget *out);
 

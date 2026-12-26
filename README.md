@@ -28,7 +28,7 @@ The numbers are the ones macOS uses, with `⌥` instead of `⌘`.
 | `⌥⇧5` | Records the screen, and stops |
 | `⌥⇧6` | Captures a scrolling area, as one tall image |
 
-While you pick an area the screen is frozen, so menus and videos stay put, and a loupe shows the exact pixel. The arrows move the pointer by one point (`⇧` for ten), `R` takes the last area again and `C` copies the color as hex.
+While you pick an area the screen is frozen, so menus and videos stay put, and a loupe shows the exact pixel. The arrows move the pointer by one point (`⇧` for ten), `R` takes the last area again, `↩` the whole screen and `C` copies the color as hex. The bar at the bottom has a button for each way to capture.
 
 For a scrolling area, select only the part that moves, scroll down slowly and press `↩`. Fixed headers and footers appear once.
 
