@@ -13,7 +13,7 @@ typedef struct { double x, y, w, h; } BsRect;
 // Events returned by bs_next_event.
 enum { BS_EVENT_CAPTURE = 1, BS_EVENT_QUIT = 2, BS_EVENT_CAPTURE_WINDOW = 3, BS_EVENT_CAPTURE_SCREEN = 4,
        BS_EVENT_CAPTURE_SCROLL = 5 };
-// What the user did in the review window. MARK and UNDO keep it open, the others are final.
+// What the user did in the review window. Up to PIN they are final; the others keep it open.
 enum {
     BS_PREVIEW_DISCARD = 0,
     BS_PREVIEW_COPY = 1,
@@ -21,15 +21,22 @@ enum {
     BS_PREVIEW_COPY_TEXT = 3,
     BS_PREVIEW_PIN = 4,
     BS_PREVIEW_MARK = 5,
-    BS_PREVIEW_UNDO = 6
+    BS_PREVIEW_UNDO = 6,
+    BS_PREVIEW_EDIT = 7,   // replaces annotation `index` with the mark
+    BS_PREVIEW_DELETE = 8  // removes annotation `index`
 };
 enum { BS_TOOL_HIDE = 0, BS_TOOL_ARROW = 1, BS_TOOL_BOX = 2, BS_TOOL_STEP = 3, BS_TOOL_TEXT = 4 };
 
-// One use of a tool, in image pixels. A click has both ends in the same place.
+// A cover or an annotation, in image pixels. A click has both ends in the same place.
 typedef struct {
     double from_x, from_y, to_x, to_y;
+    double scale;       // relative to the stroke
     int32_t tool;
-    uint32_t number;  // steps only
+    uint32_t number;    // steps only
+    uint32_t rgb;       // 0xRRGGBB
+    int32_t filled;     // text on a solid label
+    uint32_t index;     // EDIT and DELETE only
+    uint32_t text_len;  // text only: its share of the text passed next to the marks
 } BsMark;
 
 // Menu bar app (accessory policy), status item with "Capture area", "Capture window",
@@ -95,21 +102,23 @@ typedef struct {
 // Review window, one at a time: open, wait (and update) until a final decision, close.
 // `after` slides over `before` at each mark (image pixels) when it opens. 1 = ok.
 // Enter/Cmd+C = copy, Cmd+S = save, Cmd+T = copy text, Cmd+P = pin, Esc = discard.
-// H, A, R, N and T pick a tool, Cmd+Z = undo. `stroke` is the line width in image pixels.
+// H, A, R, N and T pick a tool, Cmd+Z = undo, Delete = remove the selected annotation. `stroke` is the line width in image pixels.
 // Swatches or the arrow keys change the backdrop: an index, or -1 for none.
 int32_t bs_review_open(const uint8_t *before, size_t before_len, const uint8_t *after, size_t after_len,
                        uint32_t width, uint32_t height, const BsRect *marks, size_t mark_count,
                        const uint8_t *backdrop_rgba, size_t backdrop_len, const BsBackdrops *backdrops,
                        int32_t backdrop, double stroke);
-// Blocks until the user does something. *mark is set on MARK only.
+// Blocks until the user does something. *mark is set on MARK, EDIT and DELETE.
 int32_t bs_review_wait(BsMark *mark);
-// The text of the last BS_TOOL_TEXT mark, in UTF-8. Returns the full length; copies only when it fits.
+// The text of the last MARK or EDIT, in UTF-8. Returns the full length; copies only when it fits.
 uint64_t bs_review_text(uint8_t *out, size_t out_len);
+// `after` has no annotations: they are `marks`, whose texts follow one another in `text`.
 int32_t bs_review_update(const uint8_t *after, size_t after_len, uint32_t width, uint32_t height,
-                         uint32_t hidden_count);
-// Draws one annotation (any tool but HIDE) over the image. 1 = ok.
-int32_t bs_draw_mark(uint8_t *rgba, size_t len, uint32_t width, uint32_t height, const BsMark *mark,
-                     const uint8_t *text, size_t text_len, double stroke);
+                         uint32_t hidden_count, const BsMark *marks, size_t mark_count,
+                         const uint8_t *text, size_t text_len);
+// Draws annotations into the image, exactly as the review shows them. 1 = ok.
+int32_t bs_draw_marks(uint8_t *rgba, size_t len, uint32_t width, uint32_t height, const BsMark *marks,
+                      size_t mark_count, const uint8_t *text, size_t text_len, double stroke);
 // Returns the backdrop in use.
 int32_t bs_review_close(void);
 

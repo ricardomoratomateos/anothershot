@@ -31,6 +31,8 @@ In the review window:
 
 - Click a glass pane to remove it. Drag to hide anything else (`H`).
 - Mark it up with arrows (`A`), rectangles (`R`), numbered steps (`N`) and text (`T`). `⌘Z` undoes any change.
+- Pick a colour and a size. Text can sit on a label or straight on the capture.
+- Click an annotation to select it, then drag it, restyle it or press `⌫` to delete it. Double-click a text to rewrite it.
 - `←` and `→` change the backdrop.
 - `↩` copies, `⌘S` saves to the Desktop and `esc` discards.
 - `⌘T` copies the text of the capture, without the hidden parts.

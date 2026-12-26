@@ -7,12 +7,27 @@ pub struct Point {
     pub y: f64
 }
 
-pub enum Annotation {
+pub enum Shape {
     Arrow { from: Point, to: Point }
     Box { from: Point, to: Point }
     /// Steps have no number of their own: their order gives it.
     Step { at: Point }
     Text { at: Point, text: str }
+}
+
+@derive(Copy, Eq)
+pub struct Style {
+    /// 0xRRGGBB.
+    pub ink: u32
+    /// Relative to the frame's stroke width.
+    pub scale: f64
+    /// Text on a solid label instead of straight on the capture.
+    pub filled: bool
+}
+
+pub struct Annotation {
+    pub shape: Shape
+    pub style: Style
 }
 
 priv struct Snapshot {
@@ -60,6 +75,23 @@ pub fn Markup.uncover(mut markup: Markup, at: Point) {
 pub fn Markup.annotate(mut markup: Markup, move annotation: Annotation) {
     markup.remember()
     markup.annotations.push(annotation)
+}
+
+/// Moves, restyles or rewrites an annotation. Nothing changes when there is no such one.
+pub fn Markup.replace(mut markup: Markup, index: u64, move annotation: Annotation) {
+    if index >= markup.annotations.len() { return }
+    markup.remember()
+    markup.annotations[index] = annotation
+}
+
+pub fn Markup.remove(mut markup: Markup, index: u64) {
+    if index >= markup.annotations.len() { return }
+    markup.remember()
+    let kept: Vec<Annotation> = []
+    for at in 0..markup.annotations.len() {
+        if at != index { kept.push(markup.annotations[at].clone()) }
+    }
+    markup.annotations = move kept
 }
 
 /// Takes back the last change, if there is one.

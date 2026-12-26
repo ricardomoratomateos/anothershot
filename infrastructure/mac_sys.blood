@@ -8,6 +8,8 @@ pub const BS_PREVIEW_COPY_TEXT: i32 = 3
 pub const BS_PREVIEW_PIN: i32 = 4
 pub const BS_PREVIEW_MARK: i32 = 5
 pub const BS_PREVIEW_UNDO: i32 = 6
+pub const BS_PREVIEW_EDIT: i32 = 7
+pub const BS_PREVIEW_DELETE: i32 = 8
 
 pub const BS_TOOL_HIDE: i32 = 0
 pub const BS_TOOL_ARROW: i32 = 1
@@ -21,8 +23,13 @@ pub struct BsMark {
     pub from_y: f64
     pub to_x: f64
     pub to_y: f64
+    pub scale: f64
     pub tool: i32
     pub number: u32
+    pub rgb: u32
+    pub filled: i32
+    pub index: u32
+    pub text_len: u32
 }
 
 pub const BS_SCROLL_GO_ON: i32 = 0
@@ -76,8 +83,8 @@ pub extern service MacSys {
     fn review_open(before: [u8], after: [u8], width: u32, height: u32, marks: [BsRect], backdrop_rgba: [u8], backdrops: BsBackdrops, backdrop: i32, stroke: f64) -> i32 = "bs_review_open"
     fn review_wait(mut mark: BsMark) -> i32 = "bs_review_wait"
     fn review_text(mut out: [u8]) -> u64 = "bs_review_text"
-    fn draw_mark(mut rgba: [u8], width: u32, height: u32, mark: BsMark, text: [u8], stroke: f64) -> i32 = "bs_draw_mark"
-    fn review_update(after: [u8], width: u32, height: u32, hidden_count: u32) -> i32 = "bs_review_update"
+    fn draw_marks(mut rgba: [u8], width: u32, height: u32, marks: [BsMark], text: [u8], stroke: f64) -> i32 = "bs_draw_marks"
+    fn review_update(after: [u8], width: u32, height: u32, hidden_count: u32, marks: [BsMark], text: [u8]) -> i32 = "bs_review_update"
     fn review_close() -> i32 = "bs_review_close"
     fn pin_image(rgba: [u8], width: u32, height: u32) -> i32 = "bs_pin_image"
     fn window_list(mut out: [u8]) -> u64 = "bs_window_list"

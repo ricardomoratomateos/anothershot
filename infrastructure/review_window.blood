@@ -57,35 +57,59 @@ pub fn review_frame(mut frame: bloodshot.domain.Frame, original: bloodshot.domai
         return BS_PREVIEW_DISCARD
     }
     let decision = BS_PREVIEW_MARK
-    while decision == BS_PREVIEW_MARK || decision == BS_PREVIEW_UNDO {
-        let mark = BsMark { from_x: 0.0, from_y: 0.0, to_x: 0.0, to_y: 0.0, tool: BS_TOOL_HIDE, number: 0 }
+    let open = true
+    while open {
+        let mark = BsMark { from_x: 0.0, from_y: 0.0, to_x: 0.0, to_y: 0.0, scale: 1.0, tool: BS_TOOL_HIDE, number: 0, rgb: 0, filled: 0, index: 0, text_len: 0 }
         decision = MacSys.review_wait(mut mark)
-        if decision == BS_PREVIEW_MARK || decision == BS_PREVIEW_UNDO {
-            if decision == BS_PREVIEW_UNDO { markup.undo() } else { apply_mark(mut markup, mark, original) }
-            frame = marked_up(original, markup)
-            let _ = MacSys.review_update(frame.pixels, frame.width, frame.height, markup.covers.rects.len().to_u32())
+        if decision == BS_PREVIEW_UNDO {
+            markup.undo()
+        } else if decision == BS_PREVIEW_DELETE {
+            markup.remove(mark.index.to_u64())
+        } else if decision == BS_PREVIEW_EDIT {
+            markup.replace(mark.index.to_u64(), annotation_of(mark))
+        } else if decision == BS_PREVIEW_MARK {
+            apply_mark(mut markup, mark, original)
+        } else {
+            open = false
+        }
+        if open {
+            frame = original.covered(markup.covers)
+            let layer = MarkLayer.of(markup)
+            let _ = MacSys.review_update(frame.pixels, frame.width, frame.height, markup.covers.rects.len().to_u32(), layer.marks, layer.text)
         }
     }
     shelf.chosen = MacSys.review_close()
+    let layer = MarkLayer.of(markup)
+    let stroke = frame.stroke_width()
+    let _ = MacSys.draw_marks(mut frame.pixels, frame.width, frame.height, layer.marks, layer.text, stroke)
     decision
 }
 
 priv fn apply_mark(mut markup: bloodshot.domain.Markup, mark: BsMark, frame: bloodshot.domain.Frame) needs { MacSys } {
     let from = bloodshot.domain.Point { x: mark.from_x, y: mark.from_y }
     let to = bloodshot.domain.Point { x: mark.to_x, y: mark.to_y }
-    if mark.tool == BS_TOOL_ARROW {
-        markup.annotate(bloodshot.domain.Annotation.Arrow { from, to })
-    } else if mark.tool == BS_TOOL_BOX {
-        markup.annotate(bloodshot.domain.Annotation.Box { from, to })
-    } else if mark.tool == BS_TOOL_STEP {
-        markup.annotate(bloodshot.domain.Annotation.Step { at: from })
-    } else if mark.tool == BS_TOOL_TEXT {
-        markup.annotate(bloodshot.domain.Annotation.Text { at: from, text: typed_text() })
+    if mark.tool != BS_TOOL_HIDE {
+        markup.annotate(annotation_of(mark))
     } else if from.x == to.x && from.y == to.y {
         markup.uncover(from)
     } else {
         markup.hide(from, to, frame)
     }
+}
+
+priv fn annotation_of(mark: BsMark) -> bloodshot.domain.Annotation needs { MacSys } {
+    let from = bloodshot.domain.Point { x: mark.from_x, y: mark.from_y }
+    let to = bloodshot.domain.Point { x: mark.to_x, y: mark.to_y }
+    let shape = if mark.tool == BS_TOOL_ARROW {
+        bloodshot.domain.Shape.Arrow { from, to }
+    } else if mark.tool == BS_TOOL_BOX {
+        bloodshot.domain.Shape.Box { from, to }
+    } else if mark.tool == BS_TOOL_STEP {
+        bloodshot.domain.Shape.Step { at: from }
+    } else {
+        bloodshot.domain.Shape.Text { at: from, text: typed_text() }
+    }
+    bloodshot.domain.Annotation { shape, style: bloodshot.domain.Style { ink: mark.rgb, scale: mark.scale, filled: mark.filled != 0 } }
 }
 
 priv fn typed_text() -> str needs { MacSys } {
@@ -95,26 +119,31 @@ priv fn typed_text() -> str needs { MacSys } {
     std.text.from_utf8_lossy(bytes)
 }
 
-/// The capture with its glass, and the annotations on top.
-priv fn marked_up(original: bloodshot.domain.Frame, markup: bloodshot.domain.Markup) -> bloodshot.domain.Frame needs { MacSys } {
-    let frame = original.covered(markup.covers)
-    let stroke = frame.stroke_width()
+/// The annotations as the shim takes them.
+priv struct MarkLayer {
+    marks: Vec<BsMark>
+    text: str
+}
+
+priv fn MarkLayer.of(markup: bloodshot.domain.Markup) -> MarkLayer {
+    let layer = MarkLayer { marks: [], text: "" }
     let steps: u32 = 0
     for annotation in markup.annotations {
-        let text = ""
-        let mark = match annotation {
-            .Arrow { from, to } => BsMark { from_x: from.x, from_y: from.y, to_x: to.x, to_y: to.y, tool: BS_TOOL_ARROW, number: 0 },
-            .Box { from, to } => BsMark { from_x: from.x, from_y: from.y, to_x: to.x, to_y: to.y, tool: BS_TOOL_BOX, number: 0 },
+        let style = annotation.style
+        let mark = BsMark { from_x: 0.0, from_y: 0.0, to_x: 0.0, to_y: 0.0, scale: style.scale, tool: BS_TOOL_TEXT, number: 0, rgb: style.ink, filled: if style.filled { 1 } else { 0 }, index: 0, text_len: 0 }
+        match annotation.shape {
+            .Arrow { from, to } => { mark = BsMark { from_x: from.x, from_y: from.y, to_x: to.x, to_y: to.y, tool: BS_TOOL_ARROW, ..mark } }
+            .Box { from, to } => { mark = BsMark { from_x: from.x, from_y: from.y, to_x: to.x, to_y: to.y, tool: BS_TOOL_BOX, ..mark } }
             .Step { at } => {
                 steps = steps + 1
-                BsMark { from_x: at.x, from_y: at.y, to_x: at.x, to_y: at.y, tool: BS_TOOL_STEP, number: steps }
+                mark = BsMark { from_x: at.x, from_y: at.y, to_x: at.x, to_y: at.y, tool: BS_TOOL_STEP, number: steps, ..mark }
             }
-            .Text { at, text: written } => {
-                text.push(written)
-                BsMark { from_x: at.x, from_y: at.y, to_x: at.x, to_y: at.y, tool: BS_TOOL_TEXT, number: 0 }
+            .Text { at, text } => {
+                mark = BsMark { from_x: at.x, from_y: at.y, to_x: at.x, to_y: at.y, text_len: text.len().to_u32(), ..mark }
+                layer.text.push(text)
             }
         }
-        let _ = MacSys.draw_mark(mut frame.pixels, frame.width, frame.height, mark, text, stroke)
+        layer.marks.push(mark)
     }
-    frame
+    layer
 }

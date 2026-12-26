@@ -1,12 +1,20 @@
 namespace bloodshot.domain
 
+priv fn step_at(x: f64) -> Annotation {
+    Annotation { shape: .Step { at: Point { x, y: 5.0 } }, style: Style { ink: 0xFF0000, scale: 1.0, filled: false } }
+}
+
+priv fn step_x(annotation: Annotation) -> f64 {
+    if annotation.shape is .Step { at } { at.x } else { -1.0 }
+}
+
 test "undo takes back covers and annotations in order" {
     let frame = Frame.of(100, 60, Vec.filled(100 * 60 * 4, 90))?
     let markup = Markup.new([PixelRect { left: 10, top: 10, right: 30, bottom: 20 }])
     markup.uncover(Point { x: 20.0, y: 15.0 })
     // Dragged from the bottom right to the top left.
     markup.hide(Point { x: 80.0, y: 50.0 }, Point { x: 60.0, y: 40.0 }, frame)
-    markup.annotate(Annotation.Step { at: Point { x: 5.0, y: 5.0 } })
+    markup.annotate(step_at(5.0))
     assert markup.covers.rects.len() == 1
     assert markup.annotations.len() == 1
     markup.undo()
@@ -26,4 +34,21 @@ test "a click that uncovers nothing is not an undo step" {
     markup.uncover(Point { x: 90.0, y: 50.0 })
     markup.undo()
     assert markup.covers.rects.len() == 1
+}
+
+test "annotations can be moved and removed, and undone" {
+    let markup = Markup.new([])
+    markup.annotate(step_at(1.0))
+    markup.annotate(step_at(2.0))
+    markup.replace(0, step_at(9.0))
+    assert step_x(markup.annotations[0]) == 9.0
+    markup.remove(0)
+    assert markup.annotations.len() == 1
+    assert step_x(markup.annotations[0]) == 2.0
+    // No such annotation: nothing to undo either.
+    markup.remove(7)
+    markup.undo()
+    assert step_x(markup.annotations[0]) == 9.0
+    markup.undo()
+    assert step_x(markup.annotations[0]) == 1.0
 }
