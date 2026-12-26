@@ -176,9 +176,15 @@ priv fn VideoEditor.search_on(mut editor: VideoEditor) needs { MacSys, bloodshot
 
 /// `false` when the user stopped it.
 fn VideoEditor.export(_editor: VideoEditor, path: str) -> bool needs { MacSys, std.sys.Fs } fails { EditorFailed, std.sys.IoError } {
-    let result = MacSys.editor_export(path)
-    if result == 1 { return true }
-    std.sys.Fs.remove_tree(path)?
+    // A video that is already there stays until the new one is complete.
+    let unfinished = "$path.part"
+    std.sys.Fs.remove_tree(unfinished)?
+    let result = MacSys.editor_export(unfinished)
+    if result == 1 {
+        std.sys.Fs.rename(unfinished, path)?
+        return true
+    }
+    std.sys.Fs.remove_tree(unfinished)?
     if result == 0 { fail EditorFailed {} }
     false
 }
