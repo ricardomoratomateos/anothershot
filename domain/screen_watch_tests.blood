@@ -1,0 +1,64 @@
+namespace bloodshot.domain
+
+/// Every row has its own pattern, as text has.
+priv fn page(offset: u64) -> Vec<u8> {
+    let luma: Vec<u8> = []
+    for y in 0..400u64 {
+        let row = y + offset
+        for x in 0..40u64 { luma.push((((row * row * 7 + row * 31) / 5 + x * row) % 200).to_u8()) }
+    }
+    luma
+}
+
+priv fn read_page() -> ScreenWatch {
+    let watch = ScreenWatch.new(40, 400)
+    let luma = page(100)
+    let change = watch.compare(luma)
+    watch.accept(luma, change)
+    for _ in 0..READINGS { let _ = watch.take_unread() }
+    watch
+}
+
+test "the first frame is read whole and an equal one not at all" {
+    let watch = ScreenWatch.new(40, 400)
+    let luma = page(100)
+    let change = watch.compare(luma)
+    watch.accept(luma, change)
+    for _ in 0..READINGS { assert watch.take_unread() == [Band { top: 0, bottom: 400 }] }
+    assert watch.compare(page(100)).is_none()
+    assert !watch.has_unread()
+}
+
+test "typing reads only the lines around it" {
+    let watch = read_page()
+    let luma = page(100)
+    for y in 200..210u64 { for x in 5..15u64 { luma[y * 40 + x] = 255 } }
+    let change = watch.compare(luma)
+    watch.accept(luma, change)
+    assert watch.take_unread() == [Band { top: 152, bottom: 257 }]
+}
+
+test "a scroll moves what is known and reads only what appears" {
+    let watch = read_page()
+    let luma = page(130)
+    let change = watch.compare(luma)
+    assert change.scroll == -30
+    let rect = PixelRect { left: 5, top: 100, right: 30, bottom: 120 }
+    assert watch.still_shows(luma, rect, change.scroll)
+    assert !watch.still_shows(luma, rect, 0)
+    watch.accept(luma, change)
+    assert watch.take_unread() == [Band { top: 322, bottom: 400 }]
+}
+
+test "a slow fade ends up being read" {
+    let watch = read_page()
+    let luma = page(100)
+    let seen = false
+    for _ in 0..12 {
+        for y in 200..210u64 { for x in 0..40u64 { luma[y * 40 + x] = std.num.min(luma[y * 40 + x].to_u32() + 5, 255).to_u8() } }
+        let change = watch.compare(luma)
+        watch.accept(luma, change)
+        if watch.has_unread() { seen = true }
+    }
+    assert seen
+}

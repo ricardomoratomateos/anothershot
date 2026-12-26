@@ -16,6 +16,25 @@ struct RedactImageArgs {
     path: str
 }
 
+@derive(std.Json, Copy)
+@std.Json(deny_unknown_fields)
+struct StartRecordingArgs {
+    window_id: Option<u32> = .None
+}
+
+@derive(std.Json, Copy)
+@std.Json(deny_unknown_fields)
+struct PauseRecordingArgs {
+    paused: bool
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct RecordingFrameArgs {
+    path: str
+    second: f64
+}
+
 @derive(std.Json)
 struct OpenWindow {
     window_id: u64
@@ -35,6 +54,11 @@ priv fn read_only_tool(name: str, description: str, schema: str) -> mcp.Tool fai
         .with_annotations(mcp.Tool.Annotations { read_only_hint: .Some(true), open_world_hint: .Some(false) })
 }
 
+priv fn recording_tool(name: str, description: str, schema: str) -> mcp.Tool fails { mcp.Error } {
+    mcp.Tool.new(name.clone(), description.clone(), mcp.Schema.parse(schema)?)
+        .with_annotations(mcp.Tool.Annotations { read_only_hint: .Some(false), destructive_hint: .Some(false), open_world_hint: .Some(false) })
+}
+
 priv fn agent_tools() -> Vec<mcp.Tool> fails { mcp.Error } {
     let none = r#"{"type":"object","properties":{},"additionalProperties":false}"#
     [
@@ -42,18 +66,33 @@ priv fn agent_tools() -> Vec<mcp.Tool> fails { mcp.Error } {
         read_only_tool("capture_window", "Screenshot one window, even if others cover it. API keys, tokens, passwords and emails are hidden on the device first. The user sees a notice.", r#"{"type":"object","properties":{"window_id":{"type":"integer","minimum":1,"description":"From list_windows"}},"required":["window_id"],"additionalProperties":false}"#)?,
         read_only_tool("capture_screen", "Screenshot the display under the pointer, with secrets hidden on the device first. The user sees a notice. Prefer capture_window when one window is enough.", none)?,
         read_only_tool("redact_image", "Return a local PNG, JPEG or WebP image with its secrets hidden. The file is not changed.", r#"{"type":"object","properties":{"path":{"type":"string","description":"Absolute path"}},"required":["path"],"additionalProperties":false}"#)?,
+        recording_tool("start_recording", "Record a window, or the display under the pointer without window_id, as a silent video. It returns at once: do what you want to show, then call stop_recording. The user sees a bar and can pause or stop it. Pause while you think. Secrets are hidden when it is saved, but detection can miss some: prefer one window without any.", r#"{"type":"object","properties":{"window_id":{"type":"integer","minimum":1,"description":"From list_windows"}},"additionalProperties":false}"#)?,
+        recording_tool("pause_recording", "Pause or resume the recording. The paused time is left out of the video.", r#"{"type":"object","properties":{"paused":{"type":"boolean"}},"required":["paused"],"additionalProperties":false}"#)?,
+        recording_tool("stop_recording", "Stop the recording, hide its secrets, edit it (the camera zooms in on clicks) and save it as an MP4 on the user's Desktop. A long one takes a while. Returns its path, also when the user stopped it first.", none)?,
+        read_only_tool("recording_frame", "Look at one moment of a local video, with its secrets hidden in the returned image only. Use it to check a recording.", r#"{"type":"object","properties":{"path":{"type":"string","description":"Absolute path"},"second":{"type":"number","minimum":0}},"required":["path","second"],"additionalProperties":false}"#)?,
     ]
 }
 
 /// Serves until the client closes the pipe.
-pub fn serve_agents() needs { std.sys.Stdio, std.sys.Fs, MacSys, bloodshot.application.TextRecognizer } fails { mcp.Error, mcp.stdio.Error } {
+pub fn serve_agents() needs { std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Fs, MacSys, MacInput, bloodshot.application.TextRecognizer } fails { NoHomeFolder, mcp.Error, mcp.stdio.Error } {
     let catalog = mcp.Catalog.new(tools: agent_tools()?)?
     let session = mcp.Session.new(mcp.Session.Config.new("bloodshot", "0.1.0"), move catalog)?
     let runner = mcp.stdio.Runner.new()
-    while runner.next(mut session)? is .Some(event) {
+    let recorder = AgentRecorder.new()?
+    // Whatever ends the session, the recording is not lost.
+    defer save_recording(mut recorder)
+    loop {
+        let next = try { provide { RecordingStdio } { runner.next(mut session)? } } catch {
+            err => {
+                if MacSys.record_ended() != 1 { fail err }
+                save_recording(mut recorder)
+                continue
+            }
+        }
+        let .Some(event) = move next else { break }
         match move event {
             .CallTool(call) => {
-                let result = answer(call)
+                let result = answer(call, mut recorder)
                 let _ = session.reply_tool(call.id, move result)
             }
             _ => ()
@@ -61,12 +100,41 @@ pub fn serve_agents() needs { std.sys.Stdio, std.sys.Fs, MacSys, bloodshot.appli
     }
 }
 
+/// For a recording that no agent is waiting for, so the user is told.
+priv fn save_recording(mut recorder: AgentRecorder) needs { MacSys, std.sys.Fs, bloodshot.application.TextRecognizer } {
+    if !recorder.is_running() { return }
+    try {
+        let _ = recorder.stop()?
+        MacSys.flash_notice("The recording is on the Desktop", BS_NOTICE_AGENT)
+    } catch {
+        RecordingFailed { .. } => MacSys.flash_notice("The recording could not be saved", BS_NOTICE_PROBLEM),
+        std.sys.IoError { path, .. } => MacSys.flash_notice("Cannot write $path", BS_NOTICE_PROBLEM),
+    }
+}
+
 /// Never returns an image whose text could not be checked.
-priv fn answer(call: mcp.Tool.Call) -> mcp.Tool.Result needs { std.sys.Fs, MacSys, bloodshot.application.TextRecognizer } {
+priv fn answer(call: mcp.Tool.Call, mut recorder: AgentRecorder) -> mcp.Tool.Result needs { std.sys.Fs, std.sys.Clock, MacSys, bloodshot.application.TextRecognizer } {
     try {
         if call.name == "redact_image" {
             let args = call.decode<RedactImageArgs>()?
             return redacted_result(decode_frame(std.sys.Fs.read(args.path)?)?)?
+        }
+        if call.name == "recording_frame" {
+            let args = call.decode<RecordingFrameArgs>()?
+            let handle = MacSys.movie_frame(args.path, args.second)
+            if handle == 0 { return mcp.Tool.Result.error("No picture there. Check the path and that the video is long enough.") }
+            return redacted_result(frame_from(handle)?)?
+        }
+        if call.name == "pause_recording" {
+            let args = call.decode<PauseRecordingArgs>()?
+            if MacSys.record_pause(if args.paused { 1 } else { 0 }) != 1 { return mcp.Tool.Result.error("Nothing is being recorded") }
+            return mcp.Tool.Result.text(if args.paused { "Paused" } else { "Recording" })
+        }
+        if call.name == "stop_recording" {
+            let .Some(path) = recorder.stop()? else { return mcp.Tool.Result.error("Nothing has been recorded") }
+            // Only a movie that could not be edited keeps its own format.
+            let secrets = if path.ends_with(".mov") { "The video could not be edited: SECRETS ARE NOT HIDDEN in it." } else { "Its secrets are hidden, but detection can miss some." }
+            return mcp.Tool.Result.text("Saved to $path\n$secrets Check it with recording_frame and tell the user to watch it before sharing it.")
         }
         if MacSys.screen_access_granted() == 0 {
             let _ = MacSys.screen_access_request()
@@ -84,12 +152,19 @@ priv fn answer(call: mcp.Tool.Call) -> mcp.Tool.Result needs { std.sys.Fs, MacSy
             MacSys.flash_notice("An agent captured your screen", BS_NOTICE_AGENT)
             return redacted_result(move frame)?
         }
+        if call.name == "start_recording" {
+            if recorder.is_running() { return mcp.Tool.Result.error("A recording is already running. Call stop_recording first.") }
+            let args = call.decode<StartRecordingArgs>()?
+            recorder.start(args.window_id ?? 0)?
+            return mcp.Tool.Result.text("Recording. Call stop_recording when you finish.")
+        }
         mcp.Tool.Result.error("Unknown tool")
     } catch {
         std.json.Bad { .. } => mcp.Tool.Result.error("Invalid arguments"),
-        std.sys.IoError { path, kind } => mcp.Tool.Result.error("Cannot read $path: $kind"),
+        std.sys.IoError { path, kind } => mcp.Tool.Result.error("Cannot use $path: $kind"),
         image.Error.Malformed | image.Error.Unsupported => mcp.Tool.Result.error("Cannot process the image"),
         image.Error.PixelLimit { .. } => mcp.Tool.Result.error("The image is too large"),
+        RecordingFailed { .. } => mcp.Tool.Result.error("The recording failed. The window may be closed or set aside by Stage Manager."),
         CaptureFailed { .. } => mcp.Tool.Result.error("The capture failed. The window may be closed, minimised or set aside by Stage Manager. Ask the user to bring it to the front, then call list_windows again."),
         bloodshot.domain.BadFrame { .. } => mcp.Tool.Result.error("The image is empty or inconsistent"),
         bloodshot.application.RecognitionFailed { .. } => mcp.Tool.Result.error("Text recognition failed, so the image was withheld"),

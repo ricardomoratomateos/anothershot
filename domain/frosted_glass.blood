@@ -2,6 +2,8 @@ namespace bloodshot.domain
 
 /// How far the glass reaches past the covered rectangle, in pixels.
 priv const GLASS_BLEED: f64 = 4.0
+/// Whole pixels that hold the bleed.
+pub const GLASS_EDGE: u32 = 5
 /// Largest corner radius whose rounded corner still stays outside the covered rectangle.
 priv const MAX_CORNER_RADIUS: f64 = 13.0
 
@@ -25,8 +27,21 @@ priv fn Tint.towards(tint: Tint, target: f64, amount: f64) -> Tint {
 /// Covers `rect` with a pane that looks like frosted glass over blurred text. It only looks
 /// translucent: the colour comes from pixels around the pane and the blurred "text" is made up,
 /// so nothing that was under it can be recovered from the result.
-pub fn Frame.cover(mut frame: Frame, rect: PixelRect) {
-    let around = tint_around(frame, rect)
+pub fn Frame.cover(mut frame: Frame, rect: PixelRect) { frame.lay_glass(rect, tint_around(frame, rect)) }
+
+/// The same pane alone, transparent around it, for a video. `GLASS_EDGE` pixels wider than `rect`
+/// on each side, and without a single pixel of the frame in it.
+pub fn Frame.glass(frame: Frame, rect: PixelRect) -> Frame {
+    let width = rect.right - rect.left + GLASS_EDGE * 2
+    let height = rect.bottom - rect.top + GLASS_EDGE * 2
+    let pane = Frame { width, height, pixels: Vec.filled(width.to_u64() * height.to_u64() * 4, 0) }
+    let inside = PixelRect { left: GLASS_EDGE, top: GLASS_EDGE, right: width - GLASS_EDGE, bottom: height - GLASS_EDGE }
+    let seen = PixelRect { left: rect.left, top: rect.top, right: std.num.min(rect.right, frame.width), bottom: std.num.min(rect.bottom, frame.height) }
+    pane.lay_glass(inside, tint_around(frame, seen))
+    pane
+}
+
+priv fn Frame.lay_glass(mut frame: Frame, rect: PixelRect, around: Tint) {
     let is_dark = around.luminance() < 128.0
     let light = if is_dark { 255.0 } else { 0.0 }
     let base = around.towards(light, if is_dark { 0.10 } else { 0.06 })

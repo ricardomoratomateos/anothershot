@@ -1,0 +1,75 @@
+namespace bloodshot.domain
+
+priv fn click(at: f64) -> Click { Click { at, x: 0.0, y: 0.0 } }
+
+/// Poses of a pointer that jumps from the first place to the second at `jump` seconds.
+priv fn jumping(seconds: u64, jump: f64, ax: f64, ay: f64, bx: f64, by: f64) -> Vec<PointerPose> {
+    let poses: Vec<PointerPose> = []
+    for i in 0..seconds * FRAMES_PER_SECOND {
+        let before = i.to_f64() / FRAMES_PER_SECOND.to_f64() < jump
+        poses.push(PointerPose {
+            x: if before { ax } else { bx },
+            y: if before { ay } else { by },
+            shape: PointerShape.Arrow,
+            press: 0.0,
+        })
+    }
+    poses
+}
+
+priv fn one_zoom(from: f64, to: f64) -> Vec<Zoom> {
+    let zooms: Vec<Zoom> = []
+    zooms.push(Zoom { from, to, scale: 1.8 })
+    zooms
+}
+
+test "zooms wrap clicks, merge when close and ignore the click that stops the recording" {
+    let clicks: Vec<Click> = []
+    for at in [0.2f64, 5.0, 7.0, 15.0, 29.8] { clicks.push(click(at)) }
+    let zooms = automatic_zooms(clicks, 30.0)
+    assert zooms.len() == 3
+    assert zooms[0] == Zoom { from: 0.0, to: 2.0, scale: 1.8 }
+    assert zooms[1] == Zoom { from: 4.5, to: 8.8, scale: 1.8 }
+    assert zooms[2] == Zoom { from: 14.5, to: 16.8, scale: 1.8 }
+}
+
+test "the camera zooms in and out without jumps and never leaves the picture" {
+    let poses = jumping(10, 2.0, 10.0, 10.0, 1910.0, 1070.0)
+    let shots = camera_shots(one_zoom(1.0, 5.0), poses, 1920.0, 1080.0)
+    assert shots.len() == poses.len()
+    assert shots[0].scale == 1.0 && shots[0].x == 960.0 && shots[0].y == 540.0
+    assert shots[270].scale > 1.79
+    assert shots[599].scale < 1.01
+    for i in 0..shots.len() {
+        let shot = shots[i]
+        assert shot.scale >= 1.0 && shot.scale <= 1.8001
+        assert shot.x - 960.0 / shot.scale > -0.001 && shot.x + 960.0 / shot.scale < 1920.001
+        assert shot.y - 540.0 / shot.scale > -0.001 && shot.y + 540.0 / shot.scale < 1080.001
+        if i > 0 {
+            assert std.f64.abs(shot.x - shots[i - 1].x) < 60.0
+            assert std.f64.abs(shot.scale - shots[i - 1].scale) < 0.05
+        }
+    }
+}
+
+test "the camera only follows a pointer that leaves the middle of the view" {
+    let still = camera_shots(one_zoom(0.0, 8.0), jumping(8, 4.0, 960.0, 540.0, 1100.0, 600.0), 1920.0, 1080.0)
+    assert still[450].x == still[200].x && still[450].y == still[200].y
+    let moved = camera_shots(one_zoom(0.0, 8.0), jumping(8, 4.0, 960.0, 540.0, 1400.0, 540.0), 1920.0, 1080.0)
+    // Half of the middle 50% of a view 1920 / 1.8 wide.
+    let reach = 1920.0 / 1.8 / 4.0
+    assert std.f64.abs(1400.0 - moved[450].x - reach) < 1.0
+}
+
+test "a zoom heads for the click, not for where the pointer was" {
+    let shots = camera_shots(one_zoom(1.0, 4.0), jumping(4, 1.4, 300.0, 300.0, 1500.0, 800.0), 1920.0, 1080.0)
+    for i in 61..84u64 { assert shots[i].x >= 960.0 && shots[i].y >= 540.0 }
+    assert shots[80].x > 1000.0
+}
+
+test "a hidden pointer does not drag the camera" {
+    let poses = jumping(6, 2.0, 960.0, 540.0, 0.0, 0.0)
+    for i in 120..poses.len() { poses[i].shape = PointerShape.Hidden }
+    let shots = camera_shots(one_zoom(0.0, 6.0), poses, 1920.0, 1080.0)
+    assert shots[300].x == 960.0 && shots[300].y == 540.0
+}

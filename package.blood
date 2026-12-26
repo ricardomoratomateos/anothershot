@@ -13,10 +13,10 @@ Package {
     ffi: Ffi {
         symbols: ["bs_*"]
         macos: Link {
-            c_sources: ["native/bloodshot_mac.m"]
+            c_sources: ["native/bloodshot_mac.m", "native/bloodshot_overlay.m", "native/bloodshot_record.m", "native/bloodshot_editor.m"]
             include_dirs: ["native"]
-            c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra"]
-            frameworks: ["AppKit", "Foundation", "Carbon", "CoreGraphics", "CoreMedia", "ScreenCaptureKit", "Vision", "QuartzCore", "ServiceManagement"]
+            c_flags: ["-std=c23", "-O2", "-fobjc-arc", "-Wall", "-Wextra"]
+            frameworks: ["AppKit", "AVFoundation", "CoreImage", "CoreVideo", "IOSurface", "Foundation", "Carbon", "CoreGraphics", "CoreMedia", "ScreenCaptureKit", "Vision", "QuartzCore", "ServiceManagement"]
         }
     }
 }

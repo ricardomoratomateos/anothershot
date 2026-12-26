@@ -10,12 +10,12 @@
 #include <string.h>
 
 #include "bloodshot_mac.h"
+#import "bloodshot_shared.h"
 
 static const uint32_t BSMaxSide = 32768;
-static const CGFloat BSMinSelection = 4.0;
-static const CGFloat BSMinWindowSide = 8.0;
 static const NSTimeInterval BSCaptureTimeout = 5.0;
-static const NSTimeInterval BSRepaintDelay = 0.12;
+static const NSTimeInterval BSWallpaperAge = 600.0;
+const NSTimeInterval BSRepaintDelay = 0.12;
 
 #pragma mark - Handles
 
@@ -74,7 +74,7 @@ static BOOL BSValidPixels(const uint8_t *rgba, size_t len, uint32_t width, uint3
 }
 
 // Copies straight-alpha, top-left RGBA into a new sRGB CGImage (+1).
-static CGImageRef BSCreateImage(const uint8_t *rgba, size_t len, uint32_t width, uint32_t height) CF_RETURNS_RETAINED {
+CGImageRef BSCreateImage(const uint8_t *rgba, size_t len, uint32_t width, uint32_t height) CF_RETURNS_RETAINED {
     NSData *data = [NSData dataWithBytes:rgba length:len];
     if (!data) return NULL;
     CGDataProviderRef provider = CGDataProviderCreateWithCFData((__bridge CFDataRef)data);
@@ -100,10 +100,10 @@ static void BSUnpremultiply(uint8_t *pixels, size_t len) {
 
 #pragma mark - Events
 
-static int32_t BSPendingCapture = 0;  // a BS_EVENT_CAPTURE* value, or 0
-static BOOL BSPendingQuit = NO;
+int32_t BSPendingCapture = 0;  // a BS_EVENT_CAPTURE* value, or 0
+BOOL BSPendingQuit = NO;
 
-static void BSWake(void) {
+void BSWake(void) {
     NSEvent *event = [NSEvent otherEventWithType:NSEventTypeApplicationDefined
                                         location:NSZeroPoint
                                    modifierFlags:0
@@ -117,7 +117,7 @@ static void BSWake(void) {
 }
 
 // Dispatches at most one event, sleeping until it arrives or the deadline passes.
-static void BSPump(NSDate *deadline) {
+void BSPump(NSDate *deadline) {
     @autoreleasepool {
         NSEvent *event = [NSApp nextEventMatchingMask:NSEventMaskAny
                                             untilDate:deadline
@@ -127,24 +127,24 @@ static void BSPump(NSDate *deadline) {
     }
 }
 
-static void BSPumpFor(NSTimeInterval seconds) {
+void BSPumpFor(NSTimeInterval seconds) {
     NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:seconds];
     while (deadline.timeIntervalSinceNow > 0) BSPump(deadline);
 }
 
-static void BSActivate(void) {
+void BSActivate(void) {
     // The cooperative -activate can be refused for accessory apps.
     [NSApp activateIgnoringOtherApps:YES];
 }
 
 static NSRunningApplication *BSPreviousApp = nil;
 
-static void BSRememberFrontApp(void) {
+void BSRememberFrontApp(void) {
     NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
     if (front && ![front isEqual:NSRunningApplication.currentApplication]) BSPreviousApp = front;
 }
 
-static void BSRestoreFrontApp(void) {
+void BSRestoreFrontApp(void) {
     if (BSPreviousApp && !BSPreviousApp.terminated) {
         [NSApp yieldActivationToApplication:BSPreviousApp];
         [BSPreviousApp activateFromApplication:NSRunningApplication.currentApplication options:0];
@@ -180,6 +180,7 @@ static void BSRequest(int32_t event) {
     if (!ok || service.status == SMAppServiceStatusRequiresApproval) [SMAppService openSystemSettingsLoginItems];
 }
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if (item.tag == BS_EVENT_RECORD) item.title = BSHotKeySink ? @"Stop recording ⌥⇧5" : @"Record ⌥⇧5";
     if (item.action == @selector(toggleLogin:)) {
         item.state = SMAppService.mainAppService.status == SMAppServiceStatusEnabled ? NSControlStateValueOn
                                                                                      : NSControlStateValueOff;
@@ -199,21 +200,23 @@ typedef struct {
     __unsafe_unretained NSString *title;
 } BSCommand;
 
+static const UInt32 BSNoKey = UINT32_MAX;
+
 static const BSCommand BSCommands[] = {
     {BS_EVENT_CAPTURE, kVK_ANSI_4, @"Capture area ⌥⇧4"},
-    {BS_EVENT_CAPTURE_WINDOW, kVK_ANSI_5, @"Capture window ⌥⇧5"},
+    {BS_EVENT_CAPTURE_WINDOW, BSNoKey, @"Capture window"},
     {BS_EVENT_CAPTURE_SCREEN, kVK_ANSI_3, @"Capture screen ⌥⇧3"},
     {BS_EVENT_CAPTURE_SCROLL, kVK_ANSI_6, @"Capture scrolling area ⌥⇧6"},
+    {BS_EVENT_RECORD, kVK_ANSI_5, @"Record ⌥⇧5"},
 };
 static const size_t BSCommandCount = sizeof BSCommands / sizeof BSCommands[0];
 
 static BSAppTarget *BSTarget = nil;
-static NSStatusItem *BSStatus = nil;
+NSStatusItem *BSStatus = nil;
 
-// Set while a scrolling capture runs: hotkeys then only finish or cancel it.
-static int32_t *BSScrollDecision = NULL;
-static const UInt32 BSScrollDoneKey = 100;
-static const UInt32 BSScrollCancelKey = 101;
+void (^BSHotKeySink)(UInt32 identifier) = nil;
+
+static EventHotKeyRef BSPlainKeys[2] = {NULL, NULL};
 
 static OSStatus BSHotKeyPressed(EventHandlerCallRef next, EventRef event, void *context) {
     (void)next;
@@ -223,9 +226,8 @@ static OSStatus BSHotKeyPressed(EventHandlerCallRef next, EventRef event, void *
         const OSStatus status = GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID, NULL,
                                                   sizeof identifier, NULL, &identifier);
         if (status != noErr) return status;
-        if (BSScrollDecision) {
-            if (identifier.id == BSScrollDoneKey || identifier.id == BS_EVENT_CAPTURE_SCROLL) *BSScrollDecision = BS_SCROLL_DONE;
-            if (identifier.id == BSScrollCancelKey) *BSScrollDecision = BS_SCROLL_CANCELLED;
+        if (BSHotKeySink) {
+            BSHotKeySink(identifier.id);
             BSWake();
             return noErr;
         }
@@ -240,6 +242,7 @@ static BOOL BSRegisterHotKeys(void) {
     if (InstallEventHandler(GetApplicationEventTarget(), BSHotKeyPressed, 1, &spec, NULL, NULL) != noErr) return NO;
     BOOL all = YES;
     for (size_t i = 0; i < BSCommandCount; i++) {
+        if (BSCommands[i].key == BSNoKey) continue;
         const EventHotKeyID identifier = {.signature = 'BSht', .id = (UInt32)BSCommands[i].event};
         EventHotKeyRef reference = NULL;
         // Exclusive, so that a combination owned by another app is reported instead of shared.
@@ -249,6 +252,21 @@ static BOOL BSRegisterHotKeys(void) {
         }
     }
     return all;
+}
+
+void BSTakeKeys(void) {
+    const UInt32 keys[2][2] = {{kVK_Return, BS_KEY_DONE}, {kVK_Escape, BS_KEY_CANCEL}};
+    for (size_t i = 0; i < 2; i++) {
+        const EventHotKeyID identifier = {.signature = 'BSht', .id = keys[i][1]};
+        RegisterEventHotKey(keys[i][0], 0, identifier, GetApplicationEventTarget(), 0, &BSPlainKeys[i]);
+    }
+}
+
+void BSReleaseKeys(void) {
+    for (size_t i = 0; i < 2; i++) {
+        if (BSPlainKeys[i]) UnregisterEventHotKey(BSPlainKeys[i]);
+        BSPlainKeys[i] = NULL;
+    }
 }
 
 static void BSCreateStatusItem(void) {
@@ -284,6 +302,7 @@ int32_t bs_app_init(void) {
         BSTarget = [[BSAppTarget alloc] init];
         BSCreateStatusItem();
         result = BSRegisterHotKeys() ? 1 : 0;
+        BSWarmOverlay();
         return result;
     }
 }
@@ -307,7 +326,10 @@ int32_t bs_next_event(void) {
 }
 
 int32_t bs_screen_access_granted(void) {
-    return CGPreflightScreenCaptureAccess() ? 1 : 0;
+    // Asking takes 6 ms. A permission that is taken away also ends the app, so a yes stays true.
+    static BOOL granted = NO;
+    if (!granted) granted = CGPreflightScreenCaptureAccess();
+    return granted ? 1 : 0;
 }
 
 int32_t bs_screen_access_request(void) {
@@ -323,319 +345,6 @@ void bs_screen_access_open_settings(void) {
     }
 }
 
-#pragma mark - Region selection
-
-// AppKit global (bottom-left of the primary display) to CoreGraphics global (top-left of it).
-// The primary display's height is the only one involved, whatever display the rect is on.
-static BsRect BSToCoreGraphics(NSRect rect, CGFloat primaryHeight) {
-    return (BsRect){rect.origin.x, primaryHeight - NSMaxY(rect), rect.size.width, rect.size.height};
-}
-
-@interface BSSelection : NSObject
-@property(nonatomic) NSPoint anchor;
-@property(nonatomic) NSRect rect;  // AppKit global coordinates
-@property(nonatomic) BOOL dragging;
-@property(nonatomic) BOOL done;
-@property(nonatomic) BOOL accepted;
-@property(nonatomic) BOOL picksWindow;
-@property(nonatomic) uint32_t windowID;  // window under the pointer, 0 = none
-@property(nonatomic) CGFloat primaryHeight;
-@property(nonatomic, strong) NSMutableArray<NSView *> *views;
-@end
-
-@implementation BSSelection
-- (instancetype)init {
-    if ((self = [super init])) _views = [NSMutableArray array];
-    return self;
-}
-- (void)cancel {
-    self.done = YES;
-    BSWake();
-}
-- (void)redraw {
-    for (NSView *view in self.views) view.needsDisplay = YES;
-}
-@end
-
-// The frontmost normal window under `point` (CoreGraphics space). `windows` is ordered front to back,
-// as CGWindowListCopyWindowInfo returns it.
-static uint32_t BSWindowAt(NSArray<NSDictionary *> *windows, CGPoint point, pid_t ownPid, CGRect *bounds) {
-    for (NSDictionary *info in windows) {
-        NSNumber *layer = info[(__bridge NSString *)kCGWindowLayer];
-        NSNumber *owner = info[(__bridge NSString *)kCGWindowOwnerPID];
-        NSNumber *alpha = info[(__bridge NSString *)kCGWindowAlpha];
-        NSDictionary *frame = info[(__bridge NSString *)kCGWindowBounds];
-        CGRect rect;
-        if (!layer || layer.intValue != 0 || owner.intValue == ownPid || (alpha && alpha.doubleValue <= 0)) continue;
-        if (!frame || !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)frame, &rect)) continue;
-        if (rect.size.width < BSMinWindowSide || rect.size.height < BSMinWindowSide) continue;
-        if (!CGRectContainsPoint(rect, point)) continue;
-        *bounds = rect;
-        return [info[(__bridge NSString *)kCGWindowNumber] unsignedIntValue];
-    }
-    return 0;
-}
-
-static void BSHighlightWindow(BSSelection *selection, NSPoint mouse) {
-    NSArray<NSDictionary *> *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(
-        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
-    CGRect bounds = CGRectZero;
-    selection.windowID = BSWindowAt(windows, CGPointMake(mouse.x, selection.primaryHeight - mouse.y),
-                                    NSProcessInfo.processInfo.processIdentifier, &bounds);
-    // The flip between the two coordinate spaces is its own inverse.
-    const BsRect flipped = BSToCoreGraphics(bounds, selection.primaryHeight);
-    selection.rect = selection.windowID ? NSMakeRect(flipped.x, flipped.y, flipped.w, flipped.h) : NSZeroRect;
-    [selection redraw];
-}
-
-@interface BSOverlayView : NSView
-@property(nonatomic, weak) BSSelection *selection;
-@property(nonatomic) NSPoint screenOrigin;
-@end
-
-@implementation BSOverlayView
-- (BOOL)acceptsFirstResponder {
-    return YES;
-}
-- (BOOL)acceptsFirstMouse:(NSEvent *)event {
-    (void)event;
-    return YES;
-}
-- (void)resetCursorRects {
-    [self addCursorRect:self.bounds cursor:NSCursor.crosshairCursor];
-}
-- (void)updateTrackingAreas {
-    [super updateTrackingAreas];
-    for (NSTrackingArea *area in self.trackingAreas.copy) [self removeTrackingArea:area];
-    const NSTrackingAreaOptions options =
-        NSTrackingActiveAlways | NSTrackingCursorUpdate | NSTrackingMouseMoved | NSTrackingInVisibleRect;
-    [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect options:options owner:self userInfo:nil]];
-}
-- (void)cursorUpdate:(NSEvent *)event {
-    (void)event;
-    [NSCursor.crosshairCursor set];
-}
-- (void)mouseMoved:(NSEvent *)event {
-    [NSCursor.crosshairCursor set];
-    if (self.selection.picksWindow) BSHighlightWindow(self.selection, [self globalPoint:event]);
-}
-- (NSPoint)globalPoint:(NSEvent *)event {
-    return [self.window convertPointToScreen:event.locationInWindow];
-}
-- (void)mouseDown:(NSEvent *)event {
-    [self.window makeKeyWindow];
-    BSSelection *selection = self.selection;
-    if (selection.picksWindow) {
-        BSHighlightWindow(selection, [self globalPoint:event]);
-        selection.dragging = YES;
-        return;
-    }
-    selection.anchor = [self globalPoint:event];
-    selection.rect = NSZeroRect;
-    selection.dragging = YES;
-    [selection redraw];
-}
-- (void)updateRect:(NSEvent *)event {
-    BSSelection *selection = self.selection;
-    const NSPoint a = selection.anchor;
-    const NSPoint b = [self globalPoint:event];
-    const NSRect raw = NSMakeRect(MIN(a.x, b.x), MIN(a.y, b.y), fabs(a.x - b.x), fabs(a.y - b.y));
-    selection.rect = NSIntegralRect(raw);
-    // NSIntegralRect turns an empty rect into zero, but a thin one into 1 pt.
-    [selection redraw];
-}
-- (void)mouseDragged:(NSEvent *)event {
-    if (self.selection.picksWindow) {
-        BSHighlightWindow(self.selection, [self globalPoint:event]);
-    } else if (self.selection.dragging) {
-        [self updateRect:event];
-    }
-}
-- (void)mouseUp:(NSEvent *)event {
-    BSSelection *selection = self.selection;
-    if (!selection.dragging) return;
-    selection.dragging = NO;
-    if (selection.picksWindow) {
-        BSHighlightWindow(selection, [self globalPoint:event]);
-        // A click on the desktop, the Dock or the menu bar picks nothing and keeps the overlay.
-        selection.accepted = selection.windowID != 0;
-        selection.done = selection.accepted;
-        return;
-    }
-    [self updateRect:event];
-    selection.accepted = selection.rect.size.width >= BSMinSelection && selection.rect.size.height >= BSMinSelection;
-    selection.done = YES;
-}
-- (void)rightMouseDown:(NSEvent *)event {
-    (void)event;
-    [self.selection cancel];
-}
-- (void)keyDown:(NSEvent *)event {
-    if (event.keyCode == kVK_Escape) [self.selection cancel];
-}
-- (void)cancelOperation:(id)sender {
-    (void)sender;
-    [self.selection cancel];
-}
-- (void)drawRect:(NSRect)dirtyRect {
-    (void)dirtyRect;
-    [[NSColor colorWithSRGBRed:0 green:0 blue:0 alpha:0.35] setFill];
-    NSRectFillUsingOperation(self.bounds, NSCompositingOperationCopy);
-
-    const NSRect global = self.selection.rect;
-    if (NSIsEmptyRect(global)) return;
-    const NSRect local = NSOffsetRect(global, -self.screenOrigin.x, -self.screenOrigin.y);
-    if (!NSIntersectsRect(local, self.bounds)) return;
-
-    [NSColor.clearColor setFill];
-    NSRectFillUsingOperation(local, NSCompositingOperationCopy);
-    if (self.selection.picksWindow) {
-        [[NSColor.controlAccentColor colorWithAlphaComponent:0.18] setFill];
-        NSRectFillUsingOperation(local, NSCompositingOperationSourceOver);
-        [NSColor.whiteColor setFill];
-        NSFrameRectWithWidth(local, 2);
-    } else {
-        // The border sits just outside the selection, so it is not part of the captured area.
-        [NSColor.whiteColor setFill];
-        NSFrameRectWithWidth(NSInsetRect(local, -1, -1), 1);
-    }
-
-    NSString *text = [NSString stringWithFormat:@"%.0f × %.0f", global.size.width, global.size.height];
-    NSDictionary *attributes = @{
-        NSFontAttributeName : [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightMedium],
-        NSForegroundColorAttributeName : NSColor.whiteColor,
-    };
-    const NSSize size = [text sizeWithAttributes:attributes];
-    NSRect label = NSMakeRect(NSMaxX(local) - size.width - 12, NSMinY(local) - size.height - 12,
-                              size.width + 12, size.height + 6);
-    if (NSMinY(label) < 0) label.origin.y = NSMinY(local) + 6;
-    label.origin.x = MAX(4, MIN(label.origin.x, NSMaxX(self.bounds) - label.size.width - 4));
-    [[NSColor colorWithSRGBRed:0 green:0 blue:0 alpha:0.75] setFill];
-    [[NSBezierPath bezierPathWithRoundedRect:label xRadius:4 yRadius:4] fill];
-    [text drawAtPoint:NSMakePoint(label.origin.x + 6, label.origin.y + 3) withAttributes:attributes];
-}
-@end
-
-@interface BSOverlayPanel : NSPanel
-@end
-
-@implementation BSOverlayPanel
-- (BOOL)canBecomeKeyWindow {
-    return YES;
-}
-// AppKit would otherwise push the frame below the menu bar.
-- (NSRect)constrainFrameRect:(NSRect)frame toScreen:(NSScreen *)screen {
-    (void)screen;
-    return frame;
-}
-@end
-
-static NSPanel *BSCreateOverlay(NSScreen *screen, BSSelection *selection) {
-    BSOverlayPanel *panel = [[BSOverlayPanel alloc]
-        initWithContentRect:screen.frame
-                  styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
-                    backing:NSBackingStoreBuffered
-                      defer:NO];
-    panel.releasedWhenClosed = NO;
-    panel.level = NSScreenSaverWindowLevel;
-    panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
-                               NSWindowCollectionBehaviorFullScreenAuxiliary |
-                               NSWindowCollectionBehaviorStationary | NSWindowCollectionBehaviorIgnoresCycle;
-    panel.opaque = NO;
-    panel.backgroundColor = NSColor.clearColor;
-    panel.hasShadow = NO;
-    panel.hidesOnDeactivate = NO;
-    panel.animationBehavior = NSWindowAnimationBehaviorNone;
-    panel.acceptsMouseMovedEvents = YES;
-    // Explicit NO: otherwise clicks fall through the fully transparent selection hole.
-    panel.ignoresMouseEvents = NO;
-    [panel setFrame:screen.frame display:NO];
-
-    BSOverlayView *view = [[BSOverlayView alloc] initWithFrame:NSMakeRect(0, 0, screen.frame.size.width,
-                                                                          screen.frame.size.height)];
-    view.selection = selection;
-    view.screenOrigin = screen.frame.origin;
-    panel.contentView = view;
-    [panel makeFirstResponder:view];
-    [selection.views addObject:view];
-    return panel;
-}
-
-// Shows the overlays until the selection is made or cancelled, then removes them and lets the
-// window server repaint. YES if something was selected.
-static BOOL BSRunOverlay(BSSelection *selection) {
-    NSArray<NSScreen *> *screens = NSScreen.screens;
-    if (screens.count == 0) return NO;
-    selection.primaryHeight = NSMaxY(screens.firstObject.frame);
-
-    BSRememberFrontApp();
-    NSMutableArray<NSPanel *> *panels = [NSMutableArray array];
-    for (NSScreen *screen in screens) [panels addObject:BSCreateOverlay(screen, selection)];
-
-    BSActivate();
-    const NSPoint mouse = NSEvent.mouseLocation;
-    NSPanel *keyPanel = panels.firstObject;
-    for (NSPanel *panel in panels) {
-        [panel orderFrontRegardless];
-        if (NSMouseInRect(mouse, panel.frame, NO)) keyPanel = panel;
-    }
-    [keyPanel makeKeyAndOrderFront:nil];
-    [NSCursor.crosshairCursor push];
-    if (selection.picksWindow) BSHighlightWindow(selection, mouse);
-
-    // Losing focus or a display change would leave an overlay that Esc cannot reach.
-    NSMutableArray *observers = [NSMutableArray array];
-    for (NSNotificationName name in
-         @[ NSApplicationDidResignActiveNotification, NSApplicationDidChangeScreenParametersNotification ]) {
-        [observers addObject:[NSNotificationCenter.defaultCenter addObserverForName:name
-                                                                             object:nil
-                                                                              queue:nil
-                                                                         usingBlock:^(NSNotification *note) {
-                                                                           (void)note;
-                                                                           [selection cancel];
-                                                                         }]];
-    }
-
-    while (!selection.done && !BSPendingQuit) BSPump(NSDate.distantFuture);
-
-    for (id observer in observers) [NSNotificationCenter.defaultCenter removeObserver:observer];
-    [NSCursor pop];
-    for (NSPanel *panel in panels) {
-        [panel orderOut:nil];
-        [panel close];
-    }
-    [CATransaction flush];
-    BSPumpFor(BSRepaintDelay);
-    BSPendingCapture = 0;  // A hotkey press during selection is not a second request.
-
-    const BOOL accepted = selection.accepted && !BSPendingQuit;
-    if (!accepted) BSRestoreFrontApp();
-    return accepted;
-}
-
-int32_t bs_select_region(BsRect *out) {
-    if (!out) return 0;
-    @autoreleasepool {
-        [NSApplication sharedApplication];
-        BSSelection *selection = [[BSSelection alloc] init];
-        if (!BSRunOverlay(selection)) return 0;
-        *out = BSToCoreGraphics(selection.rect, selection.primaryHeight);
-        return 1;
-    }
-}
-
-int32_t bs_select_window(uint32_t *out_window_id) {
-    if (!out_window_id) return 0;
-    @autoreleasepool {
-        [NSApplication sharedApplication];
-        BSSelection *selection = [[BSSelection alloc] init];
-        selection.picksWindow = YES;
-        if (!BSRunOverlay(selection)) return 0;
-        *out_window_id = selection.windowID;
-        return 1;
-    }
-}
-
 #pragma mark - Capture and images
 
 @interface BSAsyncResult : NSObject
@@ -647,11 +356,9 @@ int32_t bs_select_window(uint32_t *out_window_id) {
 @implementation BSAsyncResult
 @end
 
-typedef void (^BSFinish)(id value, NSError *error);
-
 // Starts an asynchronous request and pumps the run loop until it completes or the deadline passes.
 // The completion may arrive on any queue, and arriving late is harmless.
-static id BSAwait(NSDate *deadline, void (^start)(BSFinish finish)) {
+id BSAwait(NSDate *deadline, void (^start)(BSFinish finish)) {
     BSAsyncResult *result = [[BSAsyncResult alloc] init];
     start(^(id value, NSError *error) {
       dispatch_async(dispatch_get_main_queue(), ^{
@@ -668,8 +375,12 @@ static id BSAwait(NSDate *deadline, void (^start)(BSFinish finish)) {
     return result.value;
 }
 
-static NSDate *BSCaptureDeadline(void) {
+NSDate *BSCaptureDeadline(void) {
     return [NSDate dateWithTimeIntervalSinceNow:BSCaptureTimeout];
+}
+
+uint64_t BSStoreImage(id image) {
+    return image ? BSStore([[BSImage alloc] initWithCGImage:(__bridge CGImageRef)image]) : 0;
 }
 
 static uint64_t BSStoreCapture(id image) {
@@ -680,7 +391,7 @@ static uint64_t BSStoreCapture(id image) {
     return BSStore([[BSImage alloc] initWithCGImage:(__bridge CGImageRef)image]);
 }
 
-static SCShareableContent *BSShareableContent(BOOL onScreenOnly, NSDate *deadline) {
+SCShareableContent *BSShareableContent(BOOL onScreenOnly, NSDate *deadline) {
     return BSAwait(deadline, ^(BSFinish finish) {
       [SCShareableContent getShareableContentExcludingDesktopWindows:NO
                                                  onScreenWindowsOnly:onScreenOnly
@@ -690,12 +401,8 @@ static SCShareableContent *BSShareableContent(BOOL onScreenOnly, NSDate *deadlin
     });
 }
 
-// `source` is in points, relative to the filter's content. CGRectNull = all of it.
-static id BSCaptureArea(SCContentFilter *filter, CGRect source, size_t width, size_t height, NSDate *deadline) {
-    if (width == 0 || height == 0 || width > BSMaxSide || height > BSMaxSide) return nil;
-
+static SCStreamConfiguration *BSConfiguration(size_t width, size_t height) {
     SCStreamConfiguration *configuration = [[SCStreamConfiguration alloc] init];
-    if (!CGRectIsNull(source)) configuration.sourceRect = source;
     configuration.width = width;
     configuration.height = height;
     configuration.captureResolution = SCCaptureResolutionBest;
@@ -704,6 +411,22 @@ static id BSCaptureArea(SCContentFilter *filter, CGRect source, size_t width, si
     configuration.shouldBeOpaque = NO;
     configuration.backgroundColor = CGColorGetConstantColor(kCGColorClear);
     configuration.colorSpaceName = kCGColorSpaceSRGB;
+    configuration.pixelFormat = kCVPixelFormatType_32BGRA;
+    return configuration;
+}
+
+SCStreamConfiguration *BSStillConfiguration(SCContentFilter *filter) {
+    const CGFloat scale = filter.pointPixelScale;
+    return BSConfiguration((size_t)llround(filter.contentRect.size.width * scale),
+                           (size_t)llround(filter.contentRect.size.height * scale));
+}
+
+// `source` is in points, relative to the filter's content. CGRectNull = all of it.
+static id BSCaptureArea(SCContentFilter *filter, CGRect source, size_t width, size_t height, NSDate *deadline) {
+    if (width == 0 || height == 0 || width > BSMaxSide || height > BSMaxSide) return nil;
+
+    SCStreamConfiguration *configuration = BSConfiguration(width, height);
+    if (!CGRectIsNull(source)) configuration.sourceRect = source;
 
     return BSAwait(deadline, ^(BSFinish finish) {
       [SCScreenshotManager captureImageWithFilter:filter
@@ -719,7 +442,7 @@ static id BSCaptureSized(SCContentFilter *filter, size_t width, size_t height, N
 }
 
 // Everything on a display except Bloodshot's own windows.
-static SCContentFilter *BSDisplayFilter(SCShareableContent *content, CGDirectDisplayID displayID) {
+SCContentFilter *BSDisplayFilter(SCShareableContent *content, CGDirectDisplayID displayID) {
     SCDisplay *display = nil;
     for (SCDisplay *candidate in content.displays) {
         if (candidate.displayID == displayID) display = candidate;
@@ -740,12 +463,32 @@ static id BSCaptureFiltered(SCContentFilter *filter, NSDate *deadline) {
                           (size_t)llround(content.size.height * scale), deadline);
 }
 
-static NSScreen *BSScreenUnderPointer(void) {
+NSScreen *BSScreenUnderPointer(void) {
     const NSPoint mouse = NSEvent.mouseLocation;
     for (NSScreen *screen in NSScreen.screens) {
         if (NSMouseInRect(mouse, screen.frame, NO)) return screen;
     }
     return NSScreen.screens.firstObject;
+}
+
+CGDirectDisplayID BSDisplayOf(NSScreen *screen) {
+    return [screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
+}
+
+NSScreen *BSScreenOf(const BsRect *region, NSRect *area) {
+    const CGFloat primary = NSScreen.screens.firstObject.frame.size.height;
+    const NSRect chosen = NSMakeRect(region->x, primary - region->y - region->h, region->w, region->h);
+    for (NSScreen *screen in NSScreen.screens) {
+        if (!NSPointInRect(NSMakePoint(NSMidX(chosen), NSMidY(chosen)), screen.frame)) continue;
+        *area = NSIntersectionRect(chosen, screen.frame);
+        return screen;
+    }
+    return nil;
+}
+
+CGRect BSSourceRect(NSRect area, NSScreen *screen) {
+    return CGRectMake(area.origin.x - screen.frame.origin.x, NSMaxY(screen.frame) - NSMaxY(area), area.size.width,
+                      area.size.height);
 }
 
 uint64_t bs_capture_wallpaper(uint32_t width, uint32_t height) {
@@ -754,6 +497,11 @@ uint64_t bs_capture_wallpaper(uint32_t width, uint32_t height) {
         const CGDirectDisplayID displayID =
             [BSScreenUnderPointer().deviceDescription[@"NSScreenNumber"] unsignedIntValue];
         const CGRect bounds = CGDisplayBounds(displayID);
+        // Dynamic desktops change with the light but keep their file, so an old picture is taken again.
+        static NSString *last = nil;
+        static NSDate *taken = nil;
+        NSString *now = [NSString stringWithFormat:@"%u %@", displayID, [NSWorkspace.sharedWorkspace desktopImageURLForScreen:BSScreenUnderPointer()].absoluteString];
+        if ([now isEqualToString:last] && -taken.timeIntervalSinceNow < BSWallpaperAge) return 0;
         NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:1.0];  // a nicety: never keep the user waiting
         SCWindow *wallpaper = nil;
         for (SCWindow *window in BSShareableContent(YES, deadline).windows) {
@@ -762,6 +510,10 @@ uint64_t bs_capture_wallpaper(uint32_t width, uint32_t height) {
         if (!wallpaper) return 0;
         SCContentFilter *filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:wallpaper];
         id image = BSCaptureSized(filter, width, height, deadline);
+        if (image) {
+            last = now;
+            taken = NSDate.date;
+        }
         return image ? BSStore([[BSImage alloc] initWithCGImage:(__bridge CGImageRef)image]) : 0;
     }
 }
@@ -835,7 +587,6 @@ uint64_t bs_capture_screen(void) {
 
 static BSScrollSession *BSScroll = nil;
 static int32_t BSScrollAnswer = BS_SCROLL_GO_ON;
-static EventHotKeyRef BSScrollKeys[2] = {NULL, NULL};
 
 @implementation BSScrollSession
 - (void)done:(id)sender {
@@ -848,7 +599,7 @@ static EventHotKeyRef BSScrollKeys[2] = {NULL, NULL};
 }
 @end
 
-static NSPanel *BSFloatingPanel(NSRect frame) {
+NSPanel *BSFloatingPanel(NSRect frame) {
     NSPanel *panel = [[NSPanel alloc] initWithContentRect:frame
                                                 styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
                                                   backing:NSBackingStoreBuffered
@@ -864,7 +615,7 @@ static NSPanel *BSFloatingPanel(NSRect frame) {
 }
 
 // The outline runs just outside `area` (AppKit coordinates).
-static NSPanel *BSScrollOutline(NSRect area) {
+NSPanel *BSOutline(NSRect area) {
     NSPanel *panel = BSFloatingPanel(NSInsetRect(area, -4, -4));
     panel.ignoresMouseEvents = YES;
     NSView *view = [[NSView alloc] initWithFrame:(NSRect){NSZeroPoint, panel.frame.size}];
@@ -876,9 +627,16 @@ static NSPanel *BSScrollOutline(NSRect area) {
     return panel;
 }
 
-// Below the area, above it, or over its bottom edge when it fills the screen.
-static NSPanel *BSScrollBar(BSScrollSession *session, NSRect area, NSRect visible) {
-    const NSSize size = NSMakeSize(430, 48);
+// Dark whatever is behind it: the material alone turns grey over a light window.
+static void BSDarken(NSVisualEffectView *root) {
+    NSView *shade = [[NSView alloc] initWithFrame:root.bounds];
+    shade.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    shade.wantsLayer = YES;
+    shade.layer.backgroundColor = [NSColor colorWithSRGBRed:0.07 green:0.07 blue:0.09 alpha:0.78].CGColor;
+    [root addSubview:shade];
+}
+
+NSPanel *BSBar(NSSize size, NSRect area, NSRect visible) {
     CGFloat y = NSMinY(area) - size.height - 14;
     if (y < NSMinY(visible)) y = NSMaxY(area) + 14;
     if (y + size.height > NSMaxY(visible)) y = MAX(NSMinY(visible), NSMinY(area)) + 14;
@@ -891,18 +649,28 @@ static NSPanel *BSScrollBar(BSScrollSession *session, NSRect area, NSRect visibl
     root.wantsLayer = YES;
     root.layer.cornerRadius = size.height / 2;
     root.layer.masksToBounds = YES;
+    root.layer.borderWidth = 1;
+    root.layer.borderColor = [NSColor colorWithWhite:1 alpha:0.14].CGColor;
+    BSDarken(root);
+    panel.contentView = root;
+    panel.hasShadow = YES;
+    return panel;
+}
 
-    CGFloat right = size.width - 10;
-    NSArray<NSArray *> *actions = 
-        @[ @[ @"Done ↩", @"done:" ], @[ @"Cancel esc", @"cancel:" ] ];
-    for (NSArray<NSString *> *action in actions) {
-        NSButton *button = [NSButton buttonWithTitle:action[0] target:session action:NSSelectorFromString(action[1])];
-        if (@available(macOS 26.0, *)) button.bezelStyle = NSBezelStyleGlass;
-        [button sizeToFit];
+static NSPanel *BSScrollBar(BSScrollSession *session, NSRect area, NSRect visible) {
+    const NSSize size = NSMakeSize(430, 44);
+    NSPanel *panel = BSBar(size, area, visible);
+    NSView *root = panel.contentView;
+    CGFloat right = size.width - 7;
+    for (BSPill *button in @[
+             BSMakePill(@"Done  ↩", nil, BSPillRed, session, @selector(done:)),
+             BSMakePill(@"Cancel  esc", nil, BSPillPlain, session, @selector(cancel:))
+         ]) {
+        button.frame = (NSRect){NSZeroPoint, button.intrinsicContentSize};
         right -= button.frame.size.width;
         [button setFrameOrigin:NSMakePoint(right, floor((size.height - button.frame.size.height) / 2))];
         [root addSubview:button];
-        right -= 6;
+        right -= 8;
     }
     NSTextField *status = [NSTextField labelWithString:@"Scroll down slowly"];
     status.font = [NSFont monospacedDigitSystemFontOfSize:13 weight:NSFontWeightMedium];
@@ -910,8 +678,6 @@ static NSPanel *BSScrollBar(BSScrollSession *session, NSRect area, NSRect visibl
     status.frame = NSMakeRect(20, floor((size.height - 17) / 2), right - 28, 17);
     [root addSubview:status];
     session.status = status;
-    panel.contentView = root;
-    panel.hasShadow = YES;
     return panel;
 }
 
@@ -919,27 +685,19 @@ int32_t bs_scroll_begin(const BsRect *region) {
     if (!region || BSScroll || !(region->w >= 1) || !(region->h >= 1)) return 0;
     @autoreleasepool {
         [NSApplication sharedApplication];
-        const CGFloat primary = NSScreen.screens.firstObject.frame.size.height;
-        const NSRect chosen = NSMakeRect(region->x, primary - region->y - region->h, region->w, region->h);
-        // One display only: the one with the centre of the area.
-        NSScreen *screen = nil;
-        for (NSScreen *candidate in NSScreen.screens) {
-            if (NSPointInRect(NSMakePoint(NSMidX(chosen), NSMidY(chosen)), candidate.frame)) screen = candidate;
-        }
+        NSRect area;
+        NSScreen *screen = BSScreenOf(region, &area);
         if (!screen) return 0;
-        const NSRect area = NSIntersectionRect(chosen, screen.frame);
         BSScrollSession *session = [[BSScrollSession alloc] init];
-        session.source = CGRectMake(area.origin.x - screen.frame.origin.x, NSMaxY(screen.frame) - NSMaxY(area),
-                                    area.size.width, area.size.height);
-        session.outline = BSScrollOutline(area);
+        session.source = BSSourceRect(area, screen);
+        session.outline = BSOutline(area);
         session.bar = BSScrollBar(session, area, screen.visibleFrame);
         // Shown before the filter is made: Bloodshot is only excluded once it has windows on screen.
         [session.outline orderFrontRegardless];
         [session.bar orderFrontRegardless];
         BSRestoreFrontApp();  // the app below has to receive the scrolling
         BSPumpFor(BSRepaintDelay);
-        const CGDirectDisplayID displayID = [screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
-        session.filter = BSDisplayFilter(BSShareableContent(YES, BSCaptureDeadline()), displayID);
+        session.filter = BSDisplayFilter(BSShareableContent(YES, BSCaptureDeadline()), BSDisplayOf(screen));
         session.scale = session.filter.pointPixelScale;
         if (!session.filter) {
             [session.outline orderOut:nil];
@@ -948,13 +706,11 @@ int32_t bs_scroll_begin(const BsRect *region) {
         }
         BSScroll = session;
         BSScrollAnswer = BS_SCROLL_GO_ON;
-        BSScrollDecision = &BSScrollAnswer;
-        // Plain keys, taken only while the capture runs, because Bloodshot has no focus.
-        const UInt32 keys[2][2] = {{kVK_Return, BSScrollDoneKey}, {kVK_Escape, BSScrollCancelKey}};
-        for (size_t i = 0; i < 2; i++) {
-            const EventHotKeyID identifier = {.signature = 'BSht', .id = keys[i][1]};
-            RegisterEventHotKey(keys[i][0], 0, identifier, GetApplicationEventTarget(), 0, &BSScrollKeys[i]);
-        }
+        BSHotKeySink = ^(UInt32 key) {
+          if (key == BS_KEY_DONE || key == BS_EVENT_CAPTURE_SCROLL) BSScrollAnswer = BS_SCROLL_DONE;
+          if (key == BS_KEY_CANCEL) BSScrollAnswer = BS_SCROLL_CANCELLED;
+        };
+        BSTakeKeys();
         return 1;
     }
 }
@@ -987,11 +743,8 @@ int32_t bs_scroll_poll(uint32_t rows, int32_t lost) {
 void bs_scroll_end(void) {
     if (!BSScroll) return;
     @autoreleasepool {
-        BSScrollDecision = NULL;
-        for (size_t i = 0; i < 2; i++) {
-            if (BSScrollKeys[i]) UnregisterEventHotKey(BSScrollKeys[i]);
-            BSScrollKeys[i] = NULL;
-        }
+        BSHotKeySink = nil;
+        BSReleaseKeys();
         [BSScroll.outline orderOut:nil];
         [BSScroll.bar orderOut:nil];
         BSScroll = nil;
@@ -1048,17 +801,47 @@ void bs_image_free(uint64_t image) {
 
 #pragma mark - OCR
 
+static VNRecognizeTextRequest *BSTextRequest(void) {
+    VNRecognizeTextRequest *request = [[VNRecognizeTextRequest alloc] init];
+    request.recognitionLevel = VNRequestTextRecognitionLevelAccurate;
+    request.usesLanguageCorrection = NO;
+    request.recognitionLanguages = @[ @"en-US", @"es-ES" ];
+    return request;
+}
+
+// The first reading of a process loads the model, about 0.3 s. This does it while the user drags.
+void BSWarmReader(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+      dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        const CGSize size = CGSizeMake(320, 64);
+        CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGContextRef context = CGBitmapContextCreate(NULL, (size_t)size.width, (size_t)size.height, 8, 0, space,
+                                                     (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+        CGColorSpaceRelease(space);
+        if (!context) return;
+        CGContextSetRGBFillColor(context, 1, 1, 1, 1);
+        CGContextFillRect(context, (CGRect){CGPointZero, size});
+        [NSGraphicsContext saveGraphicsState];
+        NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithCGContext:context flipped:NO];
+        [@"Bloodshot" drawAtPoint:NSMakePoint(20, 14) withAttributes:@{NSFontAttributeName : [NSFont systemFontOfSize:28]}];
+        [NSGraphicsContext restoreGraphicsState];
+        CGImageRef image = CGBitmapContextCreateImage(context);
+        CGContextRelease(context);
+        VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:image options:@{}];
+        [handler performRequests:@[ BSTextRequest() ] error:NULL];
+        CGImageRelease(image);
+      });
+    });
+}
+
 uint64_t bs_ocr_run(const uint8_t *rgba, size_t len, uint32_t width, uint32_t height) {
     if (!BSValidPixels(rgba, len, width, height)) return 0;
     @autoreleasepool {
         CGImageRef image = BSCreateImage(rgba, len, width, height);
         if (!image) return 0;
 
-        VNRecognizeTextRequest *request = [[VNRecognizeTextRequest alloc] init];
-        request.recognitionLevel = VNRequestTextRecognitionLevelAccurate;
-        request.usesLanguageCorrection = NO;
-        request.recognitionLanguages = @[ @"en-US", @"es-ES" ];
-
+        VNRecognizeTextRequest *request = BSTextRequest();
         VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:image options:@{}];
         NSError *error = nil;
         const BOOL ok = [handler performRequests:@[ request ] error:&error];
@@ -1240,7 +1023,7 @@ static CGPathRef BSMarkPath(const BsMark *mark, NSSize note, CGFloat stroke) CF_
     const CGPoint from = CGPointMake(mark->from_x, mark->from_y);
     const CGPoint to = CGPointMake(mark->to_x, mark->to_y);
     if (mark->tool == BS_TOOL_ARROW) return BSArrowPath(from, to, stroke);
-    if (mark->tool == BS_TOOL_BOX) return BSBoxPath(from, to, stroke);
+    if (mark->tool == BS_TOOL_BOX || mark->tool == BS_TOOL_SPOT) return BSBoxPath(from, to, stroke);
     if (mark->tool == BS_TOOL_STEP) {
         const CGFloat radius = MAX(note.height, note.width + stroke * 2) / 2 + stroke * 0.4;
         return CGPathCreateWithEllipseInRect(CGRectMake(from.x - radius, from.y - radius, radius * 2, radius * 2), NULL);
@@ -1258,7 +1041,8 @@ static CGContextRef BSDrawMark(const BsMark *mark, NSString *text, CGFloat base,
     const NSSize size = note.size;
     CGPathRef path = BSMarkPath(mark, size, stroke);
     const CGRect shape = CGPathGetBoundingBox(path);
-    *area = CGRectIntersection(CGRectIntegral(CGRectInset(shape, -stroke * 4, -stroke * 4)), limit);
+    const BOOL spot = mark->tool == BS_TOOL_SPOT;  // it darkens all the rest
+    *area = spot ? limit : CGRectIntersection(CGRectIntegral(CGRectInset(shape, -stroke * 4, -stroke * 4)), limit);
     CGContextRef context = NULL;
     if (!CGRectIsEmpty(*area)) {
         CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
@@ -1273,7 +1057,12 @@ static CGContextRef BSDrawMark(const BsMark *mark, NSString *text, CGFloat base,
     CGContextTranslateCTM(context, 0, area->size.height);
     CGContextScaleCTM(context, 1, -1);
     CGContextTranslateCTM(context, -area->origin.x, -area->origin.y);
-    if (mark->tool != BS_TOOL_TEXT || mark->filled) {
+    if (spot) {
+        CGContextSetRGBFillColor(context, 0, 0, 0, 0.6);
+        CGContextAddRect(context, limit);
+        CGContextAddPath(context, path);
+        CGContextEOFillPath(context);
+    } else if (mark->tool != BS_TOOL_TEXT || mark->filled) {
         CGColorRef shade = CGColorCreateSRGB(0, 0, 0, 0.4);
         CGColorRef ink = BSInkColor(mark->rgb, 1);
         CGContextSaveGState(context);
@@ -1321,7 +1110,7 @@ static NSArray<BSItem *> *BSReadItems(const BsMark *marks, size_t count, const u
         item.mark = marks[i];
         item.text = @"";
         const size_t length = marks[i].text_len;
-        if (marks[i].tool < BS_TOOL_ARROW || marks[i].tool > BS_TOOL_TEXT || !(marks[i].scale > 0)) return nil;
+        if (marks[i].tool < BS_TOOL_ARROW || marks[i].tool > BS_TOOL_SPOT || !(marks[i].scale > 0)) return nil;
         if (length > text_len - used) return nil;
         if (length > 0) item.text = [[NSString alloc] initWithBytes:text + used length:length encoding:NSUTF8StringEncoding];
         if (!item.text) return nil;
@@ -1363,7 +1152,7 @@ static const double BSScales[] = {0.7, 1.0, 1.6};
 @property(nonatomic, strong) NSSegmentedControl *tools;
 @property(nonatomic, copy) NSArray<NSButton *> *inks;
 @property(nonatomic, strong) NSSegmentedControl *sizes;
-@property(nonatomic, strong) NSButton *fill;
+@property(nonatomic, strong) BSPill *fill;
 @property(nonatomic) BsMark style;  // rgb, scale and filled for the next annotation
 @property(nonatomic, weak) NSView *board;            // the picture view
 @property(nonatomic, strong) CALayer *marksLayer;    // annotations, over the picture
@@ -1405,7 +1194,7 @@ static const double BSScales[] = {0.7, 1.0, 1.6};
 - (void)closeNote:(BOOL)keep;
 @end
 
-static NSString *const BSToolKeys = @"harnt";  // in BS_TOOL_* order
+static NSString *const BSToolKeys = @"harnts";  // in BS_TOOL_* order
 
 @implementation BSPreviewWindow
 - (BOOL)canBecomeKeyWindow {
@@ -1545,7 +1334,7 @@ static NSString *const BSToolKeys = @"harnt";  // in BS_TOOL_* order
         CGPathRef path = BSMarkPath(&mark, BSNote(&mark, item.text, stroke).size, stroke);
         CGPathRef edge = CGPathCreateCopyByStrokingPath(path, NULL, MAX(reach, stroke), kCGLineCapRound, kCGLineJoinRound, 2);
         const BOOL hit = CGPathContainsPoint(edge, NULL, pixel, false) ||
-                         (mark.tool != BS_TOOL_BOX && CGPathContainsPoint(path, NULL, pixel, false));
+                         (mark.tool != BS_TOOL_BOX && mark.tool != BS_TOOL_SPOT && CGPathContainsPoint(path, NULL, pixel, false));
         CGPathRelease(edge);
         CGPathRelease(path);
         if (hit) return i;
@@ -1563,6 +1352,7 @@ static NSString *const BSToolKeys = @"harnt";  // in BS_TOOL_* order
         if (fabs(BSScales[i] - style.scale) < 0.01) self.sizes.selectedSegment = i;
     }
     self.fill.state = style.filled ? NSControlStateValueOn : NSControlStateValueOff;
+    [self.fill showTitle:@"" symbol:@"a.square.fill" style:style.filled ? BSPillOn : BSPillPlain];
     const BOOL text = self.selected >= 0 ? self.items[(NSUInteger)self.selected].mark.tool == BS_TOOL_TEXT
                                          : self.tools.selectedSegment == BS_TOOL_TEXT;
     const BOOL draws = self.tools.selectedSegment != BS_TOOL_HIDE || self.selected >= 0;
@@ -1827,23 +1617,11 @@ static NSString *BSHiddenLabel(uint32_t count) {
     return [NSString stringWithFormat:@"%u secrets hidden", count];
 }
 
-// The shortcut follows the title, dimmed.
-static NSButton *BSButton(NSString *title, NSString *shortcut, NSString *key, NSEventModifierFlags modifiers, id target, SEL action) {
-    NSButton *button = [NSButton buttonWithTitle:title target:target action:action];
-    NSFont *font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
-    NSMutableAttributedString *words = [[NSMutableAttributedString alloc]
-        initWithString:title
-            attributes:@{NSFontAttributeName : font, NSForegroundColorAttributeName : NSColor.whiteColor}];
-    [words appendAttributedString:[[NSAttributedString alloc]
-                                      initWithString:[@"  " stringByAppendingString:shortcut]
-                                          attributes:@{NSFontAttributeName : [NSFont systemFontOfSize:11],
-                                                       NSForegroundColorAttributeName : [NSColor colorWithWhite:1 alpha:0.55]}]];
-    button.attributedTitle = words;
+static NSButton *BSKeyPill(NSString *title, BSPillStyle style, NSString *key, NSEventModifierFlags modifiers, id target, SEL action) {
+    BSPill *button = BSMakePill(title, nil, style, target, action);
     button.keyEquivalent = key;
     button.keyEquivalentModifierMask = modifiers;
-    button.controlSize = NSControlSizeLarge;
-    if (@available(macOS 26.0, *)) button.bezelStyle = NSBezelStyleGlass;
-    [button sizeToFit];
+    [button setFrameSize:button.intrinsicContentSize];
     return button;
 }
 
@@ -1896,7 +1674,7 @@ static NSButton *BSButton(NSString *title, NSString *shortcut, NSString *key, NS
     self.band.lineWidth = tool == BS_TOOL_BOX ? self.owner.stroke * style.scale * self.owner.pointsPerPixel : 1;
     self.band.fillColor = tool == BS_TOOL_ARROW ? BSInk(style.rgb).CGColor : NULL;
     self.band.strokeColor = tool == BS_TOOL_BOX ? BSInk(style.rgb).CGColor : NULL;
-    if (tool == BS_TOOL_HIDE) {
+    if (tool == BS_TOOL_HIDE || tool == BS_TOOL_SPOT) {
         self.band.fillColor = [NSColor colorWithWhite:1 alpha:0.22].CGColor;
         self.band.strokeColor = [NSColor colorWithWhite:1 alpha:0.7].CGColor;
     }
@@ -1932,7 +1710,7 @@ static NSButton *BSButton(NSString *title, NSString *shortcut, NSString *key, NS
     NSPoint to = [self pointOf:event];
     const CGFloat across = fabs(to.x - from.x), down = fabs(to.y - from.y);
     if (tool == BS_TOOL_ARROW && hypot(across, down) < 8) return;
-    if (tool == BS_TOOL_BOX && (across < 4 || down < 4)) return;
+    if ((tool == BS_TOOL_BOX || tool == BS_TOOL_SPOT) && (across < 4 || down < 4)) return;
     if (tool == BS_TOOL_HIDE && (across < 4 || down < 4)) to = from;
     if (tool == BS_TOOL_STEP) from = to;
     const CGFloat k = self.owner.pointsPerPixel, height = self.bounds.size.height;
@@ -1949,24 +1727,14 @@ static NSButton *BSButton(NSString *title, NSString *shortcut, NSString *key, NS
 }
 @end
 
-static NSButton *BSIconButton(NSString *symbol, NSString *help, id target, SEL action) {
-    NSImage *icon = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:help];
-    NSButton *button = [NSButton buttonWithImage:icon target:target action:action];
-    button.toolTip = help;
-    button.controlSize = NSControlSizeLarge;
-    if (@available(macOS 26.0, *)) button.bezelStyle = NSBezelStyleGlass;
-    [button sizeToFit];
-    return button;
-}
-
 // A round button that shows a backdrop, or a slashed circle for "none".
-static NSButton *BSSwatch(id image, int32_t index, BSPreviewWindow *window) {
+NSButton *BSSwatch(id image, int32_t index, id target, SEL action) {
     NSButton *swatch = [[NSButton alloc] initWithFrame:NSMakeRect(0, 0, 24, 24)];
     swatch.bordered = NO;
     swatch.title = @"";
     swatch.tag = index;
-    swatch.target = window;
-    swatch.action = @selector(pickBackdrop:);
+    swatch.target = target;
+    swatch.action = action;
     swatch.refusesFirstResponder = YES;
     swatch.wantsLayer = YES;
     swatch.layer.cornerRadius = 12;
@@ -2059,18 +1827,18 @@ static BSPreviewWindow *BSCreatePreview(CGImageRef image, uint32_t hidden, NSRec
                     backing:NSBackingStoreBuffered
                       defer:YES];
 
-    NSButton *discard = BSButton(@"Cancel", @"esc", @"\033", 0, window, @selector(discardCapture:));
-    NSButton *save = BSButton(@"Save", @"⌘S", @"s", NSEventModifierFlagCommand, window, @selector(saveCapture:));
-    NSButton *copy = BSButton(@"Copy", @"↩", @"\r", 0, window, @selector(copyCapture:));
-    NSButton *text = BSIconButton(@"text.viewfinder", @"Copy text (⌘T)", window, @selector(copyText:));
-    NSButton *pin = BSIconButton(@"pin", @"Pin on screen (⌘P)", window, @selector(pinCapture:));
+    NSButton *discard = BSKeyPill(@"Cancel  esc", BSPillPlain, @"\033", 0, window, @selector(discardCapture:));
+    NSButton *save = BSKeyPill(@"Save  ⌘S", BSPillPlain, @"s", NSEventModifierFlagCommand, window, @selector(saveCapture:));
+    NSButton *copy = BSKeyPill(@"Copy  ↩", BSPillRed, @"\r", 0, window, @selector(copyCapture:));
+    NSButton *text = BSRoundPill(@"text.viewfinder", @"Copy text (⌘T)", BSPillPlain, window, @selector(copyText:));
+    NSButton *pin = BSRoundPill(@"pin", @"Pin on screen (⌘P)", BSPillPlain, window, @selector(pinCapture:));
     NSArray<NSButton *> *buttons = @[ text, pin, discard, save, copy ];  // copy is outermost
     CGFloat buttonsWidth = gap * (buttons.count - 1);
     for (NSButton *button in buttons) buttonsWidth += button.frame.size.width;
 
-    NSMutableArray<NSButton *> *swatches = [NSMutableArray arrayWithObject:BSSwatch(nil, -1, window)];
+    NSMutableArray<NSButton *> *swatches = [NSMutableArray arrayWithObject:BSSwatch(nil, -1, window, @selector(pickBackdrop:))];
     for (NSUInteger i = 0; i < backdropImages.count; i++) {
-        [swatches addObject:BSSwatch(backdropImages[i], (int32_t)i, window)];
+        [swatches addObject:BSSwatch(backdropImages[i], (int32_t)i, window, @selector(pickBackdrop:))];
     }
     const CGFloat swatchesWidth = swatches.count * 32.0 - 8;
     // The toolbar needs about 600 pt, next to the close button on one side.
@@ -2108,6 +1876,7 @@ static BSPreviewWindow *BSCreatePreview(CGImageRef image, uint32_t hidden, NSRec
     root.material = NSVisualEffectMaterialHUDWindow;
     root.blendingMode = NSVisualEffectBlendingModeBehindWindow;
     root.state = NSVisualEffectStateActive;
+    BSDarken(root);
 
     // `shown` is the whole card; the capture sits inside its margin.
     NSView *stage = root;
@@ -2196,6 +1965,7 @@ static BSPreviewWindow *BSCreatePreview(CGImageRef image, uint32_t hidden, NSRec
         @[ @"rectangle", @"Rectangle (R)" ],
         @[ @"1.circle", @"Numbered step (N)" ],
         @[ @"textformat", @"Text (T)" ],
+        @[ @"flashlight.on.fill", @"Spotlight: darkens the rest (S)" ],
     ];
     NSSegmentedControl *tools = [[NSSegmentedControl alloc] init];
     tools.segmentCount = (NSInteger)kinds.count;
@@ -2209,8 +1979,9 @@ static BSPreviewWindow *BSCreatePreview(CGImageRef image, uint32_t hidden, NSRec
         [tools setWidth:38 forSegment:i];
     }
     tools.selectedSegment = BS_TOOL_HIDE;
+    tools.selectedSegmentBezelColor = BSInk(BSPalette[0]);
     [tools sizeToFit];
-    NSButton *undo = BSIconButton(@"arrow.uturn.backward", @"Undo (⌘Z)", window, @selector(undoMark:));
+    NSButton *undo = BSRoundPill(@"arrow.uturn.backward", @"Undo (⌘Z)", BSPillPlain, window, @selector(undoMark:));
     undo.refusesFirstResponder = YES;
     tools.target = window;
     tools.action = @selector(pickTool:);
@@ -2246,9 +2017,12 @@ static BSPreviewWindow *BSCreatePreview(CGImageRef image, uint32_t hidden, NSRec
         [sizes setToolTip:sizeNames[(NSUInteger)i] forSegment:i];
         [sizes setWidth:28 forSegment:i];
     }
+    sizes.selectedSegmentBezelColor = [NSColor colorWithWhite:1 alpha:0.3];
     [sizes sizeToFit];
-    NSButton *fill = BSIconButton(@"a.square.fill", @"Text on a label", window, @selector(toggleFill:));
+    BSPill *fill = BSRoundPill(@"a.square.fill", @"Text on a label", BSPillPlain, window, @selector(toggleFill:));
     [fill setButtonType:NSButtonTypePushOnPushOff];
+    ((NSButtonCell *)fill.cell).highlightsBy = NSNoCellMask;
+    ((NSButtonCell *)fill.cell).showsStateBy = NSNoCellMask;
     fill.refusesFirstResponder = YES;
 
     const CGFloat inksWidth = inks.count * 24.0 - 6;

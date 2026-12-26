@@ -10,6 +10,8 @@ pub struct Point {
 pub enum Shape {
     Arrow { from: Point, to: Point }
     Box { from: Point, to: Point }
+    /// Everything outside it goes dark.
+    Spotlight { from: Point, to: Point }
     /// Steps have no number of their own: their order gives it.
     Step { at: Point }
     Text { at: Point, text: str }
@@ -74,6 +76,14 @@ pub fn Markup.uncover(mut markup: Markup, at: Point) {
 
 pub fn Markup.annotate(mut markup: Markup, move annotation: Annotation) {
     markup.remember()
+    // Two spotlights would darken each other, so a new one takes the place of the old one.
+    if annotation.shape is .Spotlight { .. } {
+        let kept: Vec<Annotation> = []
+        for other in markup.annotations {
+            if !(other.shape is .Spotlight { .. }) { kept.push(other.clone()) }
+        }
+        markup.annotations = move kept
+    }
     markup.annotations.push(annotation)
 }
 

@@ -1,0 +1,45 @@
+/// Screen recording for the MCP server.
+namespace bloodshot.infrastructure
+
+/// Standard input that keeps the recording bar alive while it waits, so that the user can always
+/// pause or stop what an agent records. Reading fails once when the user stops it.
+layer RecordingStdio: std.sys.Stdio needs { std.sys.Stdio, MacInput } {
+    fn read_in_max(mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError } {
+        if MacInput.record_wait_input() != 1 { fail std.sys.io_of(std.os.EINTR, "<stdin>") }
+        std.sys.Stdio.read_in_max(mut into, max_bytes)?
+    }
+    ..
+}
+
+/// The recording an agent has running and the last one it made.
+struct AgentRecorder {
+    priv files: RecordingFiles
+    priv running: Option<str>
+    priv saved: Option<str>
+}
+
+fn AgentRecorder.new() -> AgentRecorder needs { std.sys.Env } fails { NoHomeFolder } {
+    AgentRecorder { files: RecordingFiles.of(home_folder()?), running: .None, saved: .None }
+}
+
+fn AgentRecorder.is_running(recorder: AgentRecorder) -> bool { recorder.running is .Some(_) }
+
+/// `window_id` 0 records the display under the pointer. Agents never get the sounds: only the
+/// user can turn those on.
+fn AgentRecorder.start(mut recorder: AgentRecorder, window_id: u32) needs { MacSys, std.sys.Fs, std.sys.Clock } fails { RecordingFailed, std.sys.IoError } {
+    let target = BsTarget { area: BsRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, kind: BS_TARGET_AREA, window_id: 0, picture: 0 }
+    if MacSys.record_target(window_id, mut target) != 1 { fail RecordingFailed {} }
+    let name = capture_name()?
+    recorder.files.start(name, target, BsRecordOptions { microphone: 0, system_audio: 0, agent: 1 })?
+    recorder.running = .Some(name)
+    recorder.saved = .None
+}
+
+/// Saves the running recording, if there is one. The path of the last one saved.
+fn AgentRecorder.stop(mut recorder: AgentRecorder) -> Option<str> needs { MacSys, std.sys.Fs, bloodshot.application.TextRecognizer } fails { RecordingFailed, std.sys.IoError } {
+    if std.mem.replace<Option<str>>(mut recorder.running, .None) is .Some(name) {
+        let _ = MacSys.record_end()
+        recorder.saved = .Some(recorder.files.finish(name, bloodshot.domain.Backdrop.presets())?)
+    }
+    recorder.saved.clone()
+}

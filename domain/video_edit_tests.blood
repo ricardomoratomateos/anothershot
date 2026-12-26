@@ -1,0 +1,69 @@
+namespace bloodshot.domain
+
+priv fn ten_seconds() -> VideoEdit { VideoEdit.of(10.0, [Zoom { from: 2.0, to: 5.0, scale: 1.8 }], .Some(0)) }
+
+test "a part is cut out by splitting twice and removing the middle" {
+    let edit = ten_seconds()
+    edit.split(0, 4.0)
+    edit.split(1, 6.0)
+    edit.remove_clip(1)
+    assert edit.now.clips == [Clip { from: 0.0, to: 4.0, speed: 1.0 }, Clip { from: 6.0, to: 10.0, speed: 1.0 }]
+}
+
+test "the last clip cannot be removed and a split leaves no crumbs" {
+    let edit = ten_seconds()
+    edit.remove_clip(0)
+    edit.split(0, 0.1)
+    edit.split(0, 9.9)
+    edit.split(7, 5.0)
+    assert edit.now.clips.len() == 1
+}
+
+test "a clip grows back only up to its neighbour" {
+    let edit = ten_seconds()
+    edit.split(0, 4.0)
+    edit.trim(0, 1.0, 3.0)
+    edit.trim(1, 2.0, 12.0)
+    assert edit.now.clips == [Clip { from: 1.0, to: 3.0, speed: 1.0 }, Clip { from: 3.0, to: 10.0, speed: 1.0 }]
+}
+
+test "zooms never overlap" {
+    let edit = ten_seconds()
+    edit.add_zoom(3.0)
+    assert edit.now.zooms.len() == 1
+    edit.add_zoom(1.0)
+    assert edit.now.zooms[0] == Zoom { from: 1.0, to: 2.0, scale: 1.8 }
+    edit.move_zoom(0, 1.0, 4.0)
+    assert edit.now.zooms[0].to == 2.0
+    edit.add_zoom(8.0)
+    assert edit.now.zooms[2].to == 10.0
+}
+
+test "undo goes back one change, and doing nothing is not a change" {
+    let edit = ten_seconds()
+    edit.set_format(.Square)
+    edit.next_speed(0)
+    edit.set_format(.Square)
+    edit.undo()
+    assert edit.now.clips[0].speed == 1.0
+    assert edit.now.format == VideoFormat.Square
+    edit.undo()
+    edit.undo()
+    assert edit.now.format == VideoFormat.Original
+}
+
+test "the canvas keeps the recording whole and centred in every format" {
+    for format in [VideoFormat.Original, VideoFormat.Wide, VideoFormat.Square, VideoFormat.Tall] {
+        for has_backdrop in [true, false] {
+            let canvas = Canvas.around(3456.0, 2160.0, format, has_backdrop)
+            let width = canvas.width.to_u64().to_f64()
+            let height = canvas.height.to_u64().to_f64()
+            assert canvas.width % 2 == 0 && canvas.height % 2 == 0
+            assert width <= 2560.0 && height <= 2160.0
+            // Half a pixel at most is lost to the even sides.
+            assert canvas.x >= -1.0 && canvas.y >= -1.0
+            assert std.f64.abs(canvas.x * 2.0 + 3456.0 * canvas.scale - width) < 0.01
+            assert std.f64.abs(canvas.y * 2.0 + 2160.0 * canvas.scale - height) < 0.01
+        }
+    }
+}

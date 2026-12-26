@@ -1,0 +1,227 @@
+namespace bloodshot.domain
+
+/// Brightness steps between two pictures of the same thing: compression changes it that much.
+priv const SAME_LUMA: u32 = 20
+/// Different pixels in a row, or in a small area, that compression noise does not reach.
+priv const NOISE_PIXELS: u32 = 3
+/// The furthest that a scroll moves in one frame.
+priv const LONGEST_SCROLL: u64 = 600
+priv const SHORTEST_SCROLL_AREA: u64 = 64
+/// Rows read around a change, so that the lines it touches are whole.
+priv const READ_PADDING: u64 = 48
+/// One reading in a while confuses a letter and misses a secret; the next one rarely does the same.
+priv const READINGS: u8 = 2
+priv const READ_GAP: u64 = 160
+
+/// Follows the brightness of a movie to know which rows still have to be read. Reading text is a
+/// hundred times slower than this, and most of a recording repeats or only scrolls.
+pub struct ScreenWatch {
+    priv width: u64
+    priv height: u64
+    priv known: Vec<u8>
+    /// Times that each row still has to be read.
+    priv unread: Vec<u8>
+}
+
+pub fn ScreenWatch.new(width: u32, height: u32) -> ScreenWatch {
+    let across = width.to_u64()
+    let down = height.to_u64()
+    ScreenWatch { width: across, height: down, known: Vec.filled(across * down, 0), unread: Vec.filled(down, READINGS) }
+}
+
+/// What a new frame did to the picture: the rows that differ and how far they scrolled.
+pub struct ScreenChange {
+    /// Rows that content moved down; 0 when it did not scroll.
+    pub scroll: i64
+    priv rows: Vec<bool>
+    priv first: u64
+    priv last: u64
+}
+
+pub fn ScreenChange.is_none(change: ScreenChange) -> bool { change.first == change.last }
+
+/// Compares a frame with the last ones, without taking it in yet.
+pub fn ScreenWatch.compare(watch: ScreenWatch, luma: [u8]) -> ScreenChange {
+    let rows: Vec<bool> = Vec.filled(watch.height, false)
+    let first = watch.height
+    let last: u64 = 0
+    for y in 0..watch.height {
+        if !watch.row_differs(luma, y) { continue }
+        rows[y] = true
+        first = std.num.min(first, y)
+        last = y + 1
+    }
+    if last == 0 { return ScreenChange { scroll: 0, rows, first: 0, last: 0 } }
+    let scroll = watch.find_scroll(luma, first, last)
+    if scroll != 0 {
+        let explained: Vec<bool> = Vec.filled(watch.height, false)
+        let count: u64 = 0
+        for y in first..last {
+            if watch.scrolled_here(luma, y, scroll, first, last) {
+                explained[y] = true
+                count += 1
+            }
+        }
+        if count * 2 < last - first {
+            scroll = 0
+        } else {
+            for y in first..last { rows[y] = !explained[y] }
+        }
+    }
+    ScreenChange { scroll, rows, first, last }
+}
+
+/// Whether an area shows what it showed before, `scroll` rows above.
+pub fn ScreenWatch.still_shows(watch: ScreenWatch, luma: [u8], rect: PixelRect, scroll: i64) -> bool {
+    let bad: u32 = 0
+    // One bad pixel per row is noise; a letter that changed is many more.
+    let most = std.num.max(rect.bottom - rect.top, NOISE_PIXELS)
+    for y in rect.top.to_u64()..rect.bottom.to_u64() {
+        if moved(y, scroll, watch.height) is .Some(source) {
+            bad += different(watch.part(luma, y, rect), watch.part(watch.known.view_of(), source, rect))
+            if bad >= most { return false }
+        } else {
+            return false
+        }
+    }
+    true
+}
+
+/// Takes the frame in. Its new rows stay unread until `take_unread`.
+pub fn ScreenWatch.accept(mut watch: ScreenWatch, luma: [u8], change: ScreenChange) {
+    if change.is_none() { return }
+    let before = watch.unread.clone()
+    for y in change.first..change.last {
+        if change.scroll != 0 {
+            let source = moved(y, change.scroll, watch.height) ?? y
+            watch.unread[y] = if change.rows[y] { READINGS } else { before[source] }
+        } else if change.rows[y] {
+            watch.unread[y] = READINGS
+        } else {
+            // Kept as it was, or a slow fade would never add up to a change.
+            continue
+        }
+        let start = y * watch.width
+        watch.known.copy_from_slice(start, luma, start, watch.width)
+    }
+}
+
+/// Rows that nobody has read yet.
+pub fn ScreenWatch.has_new(watch: ScreenWatch) -> bool { watch.unread.contains(READINGS) }
+
+/// Rows that are worth reading, even if it is again.
+pub fn ScreenWatch.has_unread(watch: ScreenWatch) -> bool {
+    for left in watch.unread { if left > 0 { return true } }
+    false
+}
+
+/// Reads an area again although it did not change.
+pub fn ScreenWatch.read_again(mut watch: ScreenWatch, rect: PixelRect) {
+    for y in rect.top.to_u64()..rect.bottom.to_u64() { watch.unread[y] = READINGS }
+}
+
+/// The bands to read now. They count as read once more from here on.
+pub fn ScreenWatch.take_unread(mut watch: ScreenWatch) -> Vec<Band> {
+    let bands: Vec<Band> = []
+    for y in 0..watch.height {
+        if watch.unread[y] == 0 { continue }
+        watch.unread[y] -= 1
+        let top = if y > READ_PADDING { y - READ_PADDING } else { 0 }
+        let bottom = std.num.min(y + READ_PADDING, watch.height)
+        let count = bands.len()
+        if count > 0 && top <= bands[count - 1].bottom.to_u64() + READ_GAP {
+            bands[count - 1].bottom = bottom.to_u32()
+        } else {
+            bands.push(Band { top: top.to_u32(), bottom: bottom.to_u32() })
+        }
+    }
+    bands
+}
+
+priv fn ScreenWatch.row(watch: ScreenWatch, luma: [u8], y: u64) -> [u8] from { luma } {
+    luma[y * watch.width..(y + 1) * watch.width]
+}
+
+priv fn ScreenWatch.part(watch: ScreenWatch, luma: [u8], y: u64, rect: PixelRect) -> [u8] from { luma } {
+    luma[y * watch.width + rect.left.to_u64()..y * watch.width + rect.right.to_u64()]
+}
+
+priv fn ScreenWatch.row_differs(watch: ScreenWatch, luma: [u8], y: u64) -> bool {
+    let now = watch.row(luma, y)
+    let before = watch.row(watch.known.view_of(), y)
+    now != before && different(now, before) >= NOISE_PIXELS
+}
+
+/// Whether every pixel of a row either stayed or came from `scroll` rows above. Both, because a
+/// sidebar stays while the page next to it moves.
+priv fn ScreenWatch.scrolled_here(watch: ScreenWatch, luma: [u8], y: u64, scroll: i64, first: u64, last: u64) -> bool {
+    let .Some(source) = moved(y, scroll, watch.height) else { return false }
+    if source < first || source >= last { return false }
+    let now = watch.row(luma, y)
+    let stayed = watch.row(watch.known.view_of(), y)
+    let came = watch.row(watch.known.view_of(), source)
+    let bad: u32 = 0
+    for x in 0..watch.width {
+        if gap(now[x], stayed[x]) > SAME_LUMA && gap(now[x], came[x]) > SAME_LUMA { bad += 1 }
+    }
+    bad < NOISE_PIXELS
+}
+
+/// The scroll that best explains the changed rows, from the total brightness of each one.
+priv fn ScreenWatch.find_scroll(watch: ScreenWatch, luma: [u8], first: u64, last: u64) -> i64 {
+    let rows = last - first
+    if rows < SHORTEST_SCROLL_AREA { return 0 }
+    let now: Vec<i64> = []
+    let before: Vec<i64> = []
+    for y in first..last {
+        now.push(brightness(watch.row(luma, y)))
+        before.push(brightness(watch.row(watch.known.view_of(), y)))
+    }
+    let best: i64 = 0
+    let least = mismatch(now, before, 0, 0)
+    for distance in 1..std.num.min(rows / 2, LONGEST_SCROLL) {
+        let down = mismatch(now, before, distance, 0)
+        if down < least {
+            least = down
+            best = distance.to_i64()
+        }
+        let up = mismatch(now, before, 0, distance)
+        if up < least {
+            least = up
+            best = 0 - distance.to_i64()
+        }
+    }
+    best
+}
+
+/// Mean difference between the rows of `now` from `skip_now` on and those of `before` from `skip_before` on.
+priv fn mismatch(now: Vec<i64>, before: Vec<i64>, skip_now: u64, skip_before: u64) -> f64 {
+    let count = now.len() - skip_now - skip_before
+    let sum: i64 = 0
+    for i in 0..count {
+        let gap = now[i + skip_now] - before[i + skip_before]
+        sum += if gap < 0 { 0 - gap } else { gap }
+    }
+    sum.to_f64() / count.to_f64()
+}
+
+priv fn brightness(row: [u8]) -> i64 {
+    let sum: u32 = 0
+    for value in row { sum += value.to_u32() }
+    sum.to_i64()
+}
+
+priv fn different(a: [u8], b: [u8]) -> u32 {
+    let count: u32 = 0
+    for i in 0..a.len() {
+        count += if gap(a[i], b[i]) > SAME_LUMA { 1 } else { 0 }
+    }
+    count
+}
+
+priv fn gap(a: u8, b: u8) -> u32 { if a > b { (a - b).to_u32() } else { (b - a).to_u32() } }
+
+priv fn moved(y: u64, scroll: i64, height: u64) -> Option<u64> {
+    let source = y.to_i64() - scroll
+    if source < 0 || source >= height.to_i64() { .None } else { .Some(source.to_u64()) }
+}

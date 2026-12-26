@@ -1,0 +1,176 @@
+namespace bloodshot.domain
+
+/// Nothing shorter can be grabbed on the timeline, or noticed in the video.
+priv const SHORTEST: f64 = 0.2
+priv const ADDED_ZOOM: f64 = 3.0
+priv const DEFAULT_SCALE: f64 = 1.8
+
+/// Seconds of the recording that stay in the video, and how fast they play.
+@derive(Copy, Eq, Show)
+pub struct Clip {
+    pub from: f64
+    pub to: f64
+    pub speed: f64
+}
+
+@derive(Copy, Eq, Show)
+pub enum VideoFormat {
+    /// The shape of what was recorded.
+    Original,
+    Wide,
+    Square,
+    Tall,
+}
+
+/// What the user can change. The recording itself is never touched.
+@derive(Eq, Show)
+pub struct EditState {
+    pub clips: Vec<Clip>
+    pub zooms: Vec<Zoom>
+    pub format: VideoFormat
+    /// `.None` shows the recording alone.
+    pub backdrop: Option<u32>
+    pub hides_secrets: bool
+}
+
+/// An edit and the way back. A change that makes no sense leaves it as it was.
+pub struct VideoEdit {
+    pub now: EditState
+    priv duration: f64
+    priv past: Vec<EditState>
+}
+
+pub fn VideoEdit.of(duration: f64, move zooms: Vec<Zoom>, backdrop: Option<u32>) -> VideoEdit {
+    let clips: Vec<Clip> = [Clip { from: 0.0, to: duration, speed: 1.0 }]
+    VideoEdit { now: EditState { clips, zooms, format: .Original, backdrop, hides_secrets: true }, duration, past: [] }
+}
+
+/// Cuts a clip in two at a second of the recording.
+pub fn VideoEdit.split(mut edit: VideoEdit, index: u64, at: f64) {
+    if index >= edit.now.clips.len() { return }
+    let clip = edit.now.clips[index]
+    if at - clip.from < SHORTEST || clip.to - at < SHORTEST { return }
+    let next = edit.now.clone()
+    next.clips[index].to = at
+    next.clips.insert(index + 1, Clip { from: at, to: clip.to, speed: clip.speed }) catch { std.NotFound { .. } => { return } }
+    edit.change(move next)
+}
+
+/// Removes a clip. The last one stays: a video has to show something.
+pub fn VideoEdit.remove_clip(mut edit: VideoEdit, index: u64) {
+    if index >= edit.now.clips.len() || edit.now.clips.len() == 1 { return }
+    let next = edit.now.clone()
+    let _ = next.clips.remove(index) catch { std.NotFound { .. } => { return } }
+    edit.change(move next)
+}
+
+/// Gives a clip new ends. It cannot reach into its neighbours: that would show a moment twice.
+pub fn VideoEdit.trim(mut edit: VideoEdit, index: u64, from: f64, to: f64) {
+    let count = edit.now.clips.len()
+    if index >= count { return }
+    let least = if index == 0 { 0.0 } else { edit.now.clips[index - 1].to }
+    let most = if index + 1 == count { edit.duration } else { edit.now.clips[index + 1].from }
+    if within(from, to, least, most) is .Some((start, end)) {
+        let next = edit.now.clone()
+        next.clips[index].from = start
+        next.clips[index].to = end
+        edit.change(move next)
+    }
+}
+
+/// 1, 1.5, 2, 4, 8, half and back to 1.
+pub fn VideoEdit.next_speed(mut edit: VideoEdit, index: u64) {
+    if index >= edit.now.clips.len() { return }
+    let next = edit.now.clone()
+    next.clips[index].speed = match next.clips[index].speed {
+        speed if speed < 1.0 => 1.0,
+        speed if speed < 1.5 => 1.5,
+        speed if speed < 2.0 => 2.0,
+        speed if speed < 4.0 => 4.0,
+        speed if speed < 8.0 => 8.0,
+        _ => 0.5,
+    }
+    edit.change(move next)
+}
+
+/// Adds a zoom that starts at a second of the recording and lasts as long as there is room.
+pub fn VideoEdit.add_zoom(mut edit: VideoEdit, at: f64) {
+    let index: u64 = 0
+    while index < edit.now.zooms.len() && edit.now.zooms[index].from <= at { index += 1 }
+    if index > 0 && edit.now.zooms[index - 1].to > at { return }
+    let limit = if index < edit.now.zooms.len() { edit.now.zooms[index].from } else { edit.duration }
+    let to = std.f64.min(at + ADDED_ZOOM, limit)
+    if to - at < SHORTEST { return }
+    let next = edit.now.clone()
+    next.zooms.insert(index, Zoom { from: at, to, scale: DEFAULT_SCALE }) catch { std.NotFound { .. } => { return } }
+    edit.change(move next)
+}
+
+pub fn VideoEdit.move_zoom(mut edit: VideoEdit, index: u64, from: f64, to: f64) {
+    let count = edit.now.zooms.len()
+    if index >= count { return }
+    let least = if index == 0 { 0.0 } else { edit.now.zooms[index - 1].to }
+    let most = if index + 1 == count { edit.duration } else { edit.now.zooms[index + 1].from }
+    if within(from, to, least, most) is .Some((start, end)) {
+        let next = edit.now.clone()
+        next.zooms[index].from = start
+        next.zooms[index].to = end
+        edit.change(move next)
+    }
+}
+
+/// 1.4, 1.8, 2.4, 3.2 and back to 1.4.
+pub fn VideoEdit.next_zoom_scale(mut edit: VideoEdit, index: u64) {
+    if index >= edit.now.zooms.len() { return }
+    let next = edit.now.clone()
+    next.zooms[index].scale = match next.zooms[index].scale {
+        scale if scale < 1.8 => 1.8,
+        scale if scale < 2.4 => 2.4,
+        scale if scale < 3.2 => 3.2,
+        _ => 1.4,
+    }
+    edit.change(move next)
+}
+
+pub fn VideoEdit.remove_zoom(mut edit: VideoEdit, index: u64) {
+    if index >= edit.now.zooms.len() { return }
+    let next = edit.now.clone()
+    let _ = next.zooms.remove(index) catch { std.NotFound { .. } => { return } }
+    edit.change(move next)
+}
+
+pub fn VideoEdit.set_backdrop(mut edit: VideoEdit, backdrop: Option<u32>) {
+    let next = edit.now.clone()
+    next.backdrop = backdrop
+    edit.change(move next)
+}
+
+pub fn VideoEdit.set_format(mut edit: VideoEdit, format: VideoFormat) {
+    let next = edit.now.clone()
+    next.format = format
+    edit.change(move next)
+}
+
+pub fn VideoEdit.toggle_secrets(mut edit: VideoEdit) {
+    let next = edit.now.clone()
+    next.hides_secrets = !next.hides_secrets
+    edit.change(move next)
+}
+
+pub fn VideoEdit.undo(mut edit: VideoEdit) {
+    if edit.past.is_empty() { return }
+    edit.now = edit.past.pop() catch { std.NotFound { .. } => { return } }
+}
+
+priv fn VideoEdit.change(mut edit: VideoEdit, move next: EditState) {
+    if next == edit.now { return }
+    edit.past.push(std.mem.replace<EditState>(mut edit.now, move next))
+}
+
+/// `from..to` cut down to its limits, or `.None` when too little is left.
+priv fn within(from: f64, to: f64, least: f64, most: f64) -> Option<(f64, f64)> {
+    let start = std.f64.max(from, least)
+    let end = std.f64.min(to, most)
+    if end - start < SHORTEST { return .None }
+    .Some((start, end))
+}

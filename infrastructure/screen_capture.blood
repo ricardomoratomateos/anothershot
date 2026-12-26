@@ -6,6 +6,7 @@ pub enum CaptureMode { Area, Window, Screen, Scroll }
 @derive(Copy, Eq)
 pub enum AppEvent {
     Capture(CaptureMode),
+    Record,
     Quit,
 }
 
@@ -17,6 +18,7 @@ pub fn AppEvent.of(code: i32) -> Option<AppEvent> {
         3 => .Some(.Capture(.Window)),
         4 => .Some(.Capture(.Screen)),
         5 => .Some(.Capture(.Scroll)),
+        6 => .Some(.Record),
         _ => .None,
     }
 }
@@ -30,9 +32,15 @@ pub fn capture(mode: CaptureMode) -> Option<bloodshot.domain.Frame> needs { MacS
     let handle: u64 = 0
     match mode {
         .Area => {
-            let area = BsRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
-            if MacSys.select_region(mut area) != 1 { return .None }
-            handle = MacSys.capture_region(area)
+            let target = BsTarget { area: BsRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, kind: BS_TARGET_AREA, window_id: 0, picture: 0 }
+            if MacSys.select_target(0, mut target) != 1 { return .None }
+            handle = if target.kind == BS_TARGET_WINDOW {
+                MacSys.capture_window(target.window_id)
+            } else if target.picture != 0 {
+                target.picture
+            } else {
+                MacSys.capture_region(target.area)
+            }
         }
         .Window => {
             let window_id: u32 = 0

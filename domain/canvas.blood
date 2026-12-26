@@ -1,0 +1,50 @@
+namespace bloodshot.domain
+
+/// Larger videos only make slower uploads: sites scale them down.
+priv const LONGEST_SIDE: f64 = 2560.0
+/// The encoder takes nothing taller.
+priv const TALLEST: f64 = 2160.0
+priv const MARGIN: f64 = 0.055
+/// Rounder than the corners of a window, which would show black behind them.
+priv const MOVIE_CORNER: f64 = 0.02
+
+/// The picture of a finished video: its size, and where the recording goes in it.
+@derive(Copy, Eq, Show)
+pub struct Canvas {
+    pub width: u32
+    pub height: u32
+    pub x: f64
+    pub y: f64
+    /// Size of the recording in the canvas compared with its own.
+    pub scale: f64
+    pub radius: f64
+}
+
+/// The recording whole and centred, with room for the backdrop when there is one.
+pub fn Canvas.around(width: f64, height: f64, format: VideoFormat, has_backdrop: bool) -> Canvas {
+    let longest = std.f64.max(width, height)
+    let margin = if has_backdrop { longest * MARGIN } else { 0.0 }
+    let wide = width + margin * 2.0
+    let high = height + margin * 2.0
+    let aspect = match format {
+        .Original => wide / high,
+        .Wide => 16.0 / 9.0,
+        .Square => 1.0,
+        .Tall => 9.0 / 16.0,
+    }
+    if wide / high < aspect { wide = high * aspect } else { high = wide / aspect }
+    let scale = std.f64.min(1.0, std.f64.min(LONGEST_SIDE / std.f64.max(wide, high), TALLEST / high))
+    let across = even(wide * scale)
+    let down = even(high * scale)
+    Canvas {
+        width: across,
+        height: down,
+        x: (across.to_u64().to_f64() - width * scale) / 2.0,
+        y: (down.to_u64().to_f64() - height * scale) / 2.0,
+        scale,
+        radius: if has_backdrop { longest * MOVIE_CORNER * scale } else { 0.0 },
+    }
+}
+
+/// Video needs even sides.
+priv fn even(side: f64) -> u32 { std.num.max((side / 2.0 + 0.5).to_u64() * 2, 2).to_u32() }

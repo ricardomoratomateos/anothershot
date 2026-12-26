@@ -1,0 +1,108 @@
+namespace bloodshot.domain
+
+priv const ZOOM_SCALE: f64 = 1.8
+priv const ZOOM_LEAD: f64 = 0.5
+priv const ZOOM_TAIL: f64 = 1.8
+/// Zooming out for less than this and back in makes the camera pump.
+priv const SHORTEST_BREAK: f64 = 1.5
+/// A click this close to the end is usually the user stopping the recording.
+priv const STOPPING_SECONDS: f64 = 0.5
+/// Stiffness of the camera's spring, per second: it settles in about 0.8 s.
+priv const CAMERA_RATE: f64 = 7.5
+/// The pointer may move this far from the centre, as a share of the view, before the camera
+/// follows: a quarter on each side is the middle half.
+priv const DEAD_ZONE: f64 = 0.25
+
+/// Seconds of the recording during which the camera is zoomed in.
+@derive(Copy, Eq, Show)
+pub struct Zoom {
+    pub from: f64
+    pub to: f64
+    pub scale: f64
+}
+
+/// Centre of the view, in the pixels of the recording, and how far it is zoomed in.
+@derive(Copy)
+pub struct CameraShot {
+    pub x: f64
+    pub y: f64
+    pub scale: f64
+}
+
+/// Zooms around groups of clicks, which must be in time order.
+pub fn automatic_zooms(clicks: Vec<Click>, duration: f64) -> Vec<Zoom> {
+    let zooms: Vec<Zoom> = []
+    for click in clicks {
+        if click.at > duration - STOPPING_SECONDS { break }
+        let from = std.f64.max(click.at - ZOOM_LEAD, 0.0)
+        let to = std.f64.min(click.at + ZOOM_TAIL, duration)
+        if !zooms.is_empty() && from - zooms[zooms.len() - 1].to < SHORTEST_BREAK {
+            zooms[zooms.len() - 1].to = to
+        } else {
+            zooms.push(Zoom { from, to, scale: ZOOM_SCALE })
+        }
+    }
+    zooms
+}
+
+/// The closest centre to `centre` whose view, `size / scale` wide, stays inside the picture.
+priv fn inside(centre: f64, size: f64, scale: f64) -> f64 {
+    let half = size / scale / 2.0
+    std.f64.min(std.f64.max(centre, half), size - half)
+}
+
+/// The centre moved just enough to keep `pointer` in the middle of the view.
+priv fn follow(centre: f64, pointer: f64, size: f64, scale: f64) -> f64 {
+    let reach = size / scale * DEAD_ZONE
+    inside(std.f64.min(std.f64.max(centre, pointer - reach), pointer + reach), size, scale)
+}
+
+/// One shot per pose. `zooms` must be sorted and must not overlap.
+pub fn camera_shots(zooms: Vec<Zoom>, poses: Vec<PointerPose>, width: f64, height: f64) -> Vec<CameraShot> {
+    let shots: Vec<CameraShot> = Vec.with_capacity(poses.len())
+    let x = Spring.at_rest(width / 2.0)
+    let y = Spring.at_rest(height / 2.0)
+    let scale = Spring.at_rest(1.0)
+    let target_x = width / 2.0
+    let target_y = height / 2.0
+    let next: u64 = 0
+    // The zoom whose click the target has already been centred on; none yet.
+    let aimed = zooms.len()
+    for frame in 0..poses.len() {
+        let at = frame.to_f64() / FRAMES_PER_SECOND.to_f64()
+        while next < zooms.len() && zooms[next].to <= at { next = next + 1 }
+        let target_scale = 1.0
+        if next < zooms.len() && zooms[next].from <= at {
+            let zoom = zooms[next]
+            target_scale = std.f64.max(zoom.scale, 1.0)
+            let click_time = zoom.from + ZOOM_LEAD
+            if aimed != next {
+                aimed = next
+                let click_frame = std.f64.ceil(click_time * FRAMES_PER_SECOND.to_f64()).to_u64()
+                let pose = poses[std.num.min(click_frame, poses.len() - 1)]
+                if pose.shape != PointerShape.Hidden {
+                    target_x = inside(pose.x, width, target_scale)
+                    target_y = inside(pose.y, height, target_scale)
+                }
+            }
+            // Before the click the pointer is still on its way: following it would turn back.
+            let pose = poses[frame]
+            if at >= click_time && pose.shape != PointerShape.Hidden {
+                target_x = follow(target_x, pose.x, width, target_scale)
+                target_y = follow(target_y, pose.y, height, target_scale)
+            }
+        } else {
+            target_x = width / 2.0
+            target_y = height / 2.0
+        }
+        // The first shot is the whole picture; the springs move from the next one.
+        if frame > 0 {
+            x.step(target_x, CAMERA_RATE)
+            y.step(target_y, CAMERA_RATE)
+            scale.step(target_scale, CAMERA_RATE)
+        }
+        let shown = std.f64.max(scale.value, 1.0)
+        shots.push(CameraShot { x: inside(x.value, width, shown), y: inside(y.value, height, shown), scale: shown })
+    }
+    shots
+}

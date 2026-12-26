@@ -1,13 +1,14 @@
 # Bloodshot
 
-A tiny macOS screenshot tool that hides your API keys before you share them. Written in [Blood](https://github.com/anomalyco/blood).
+The best screenshot tool in history. It also records your screen and edits the video for you. Tiny, native macOS, open source and written in [Blood](https://github.com/anomalyco/blood).
 
 ![A terminal with its secrets covered by frosted glass, on a purple and orange backdrop](docs/hero.png)
 
+- **Records and edits.** The camera zooms in where you click and follows the mouse, the cursor is large and smooth, and a timeline lets you cut, speed up and move the zooms.
 - **Hides secrets for you.** API keys, tokens, passwords, URL credentials and emails are found with on-device text recognition and covered before you copy.
 - **Works with AI agents.** An MCP server lets them see your windows with the secrets already covered.
 - **Looks good.** Put the capture on your blurred wallpaper or a built-in gradient, with rounded corners and a shadow.
-- **Fast and small.** About 0.3 s for a 2880×1800 image, including text recognition, on an Apple Silicon Mac. The binary is 2.8 MB. See the [benchmarks](BENCHMARKS.md).
+- **Fast and small.** About 0.3 s for a 2880×1800 image, including text recognition, on an Apple Silicon Mac. The whole app is 4 MB. See the [benchmarks](BENCHMARKS.md).
 - **Private.** It has no network code. A capture only leaves the app when you copy or save it, or when an agent you connected asks for one.
 
 ## The glass is fake, on purpose
@@ -18,25 +19,46 @@ Detection is an aid, not a guarantee. It can miss a key that wraps over two line
 
 ## Use it
 
-| Shortcut | Captures |
+The numbers are the ones macOS uses, with `⌥` instead of `⌘`.
+
+| Shortcut | What it does |
 |---|---|
-| `⌥⇧4` | An area |
-| `⌥⇧5` | A window |
-| `⌥⇧3` | The whole screen |
-| `⌥⇧6` | A scrolling area, as one tall image |
+| `⌥⇧3` | Captures the whole screen |
+| `⌥⇧4` | Captures an area, or a window if you press `space` |
+| `⌥⇧5` | Records the screen, and stops |
+| `⌥⇧6` | Captures a scrolling area, as one tall image |
+
+While you pick an area the screen is frozen, so menus and videos stay put, and a loupe shows the exact pixel. The arrows move the pointer by one point (`⇧` for ten), `R` takes the last area again and `C` copies the color as hex.
 
 For a scrolling area, select only the part that moves, scroll down slowly and press `↩`. Fixed headers and footers appear once.
 
 In the review window:
 
 - Click a glass pane to remove it. Drag to hide anything else (`H`).
-- Mark it up with arrows (`A`), rectangles (`R`), numbered steps (`N`) and text (`T`). `⌘Z` undoes any change.
+- Mark it up with arrows (`A`), rectangles (`R`), numbered steps (`N`), text (`T`) and a spotlight that darkens the rest (`S`). `⌘Z` undoes any change.
 - Pick a colour and a size. Text can sit on a label or straight on the capture.
 - Click an annotation to select it, then drag it, restyle it or press `⌫` to delete it. Double-click a text to rewrite it.
 - `←` and `→` change the backdrop.
 - `↩` copies, `⌘S` saves to the Desktop and `esc` discards.
 - `⌘T` copies the text of the capture, without the hidden parts.
 - `⌘P` pins the capture above your other windows. Double-click it to close it.
+
+### Record the screen
+
+Press `⌥⇧5`, then drag an area, press `space` to pick a window or `↩` for the whole screen. Turn the microphone and the Mac's sound on or off and press `↩`. You can pause, and `⌥⇧5` stops. The editor opens with the video already edited:
+
+- The camera zooms in on your clicks and follows the pointer. Drag a red block to move or resize a zoom, `Z` adds one and `⌫` removes the selected one.
+- `S` splits the video at the playhead, `⌫` removes the selected part and **Speed** plays it faster or slower.
+- Pick a backdrop and a format: original, 16:9, 1:1 or 9:16.
+- `space` plays, `⌘Z` undoes, `⌘S` saves an MP4 on the Desktop.
+
+It looks for secrets while you edit, and covers them with the same fake glass. The glass follows the text when it scrolls. A secret that is on screen for less than a sixth of a second can be missed, so **watch the video before you share it**.
+
+`./bloodshot edit movie.mov video.mp4` opens the editor on any movie.
+
+If Bloodshot or the Mac stops in the middle, you lose about the last two seconds. The rest appears on the Desktop the next time you open Bloodshot.
+
+### Clean an image you already have
 
 You can also clean an existing image, with the command inside `Bloodshot.app/Contents/MacOS`:
 
@@ -57,6 +79,12 @@ claude mcp add bloodshot -- /Applications/Bloodshot.app/Contents/MacOS/bloodshot
 | `capture_window` | One window |
 | `capture_screen` | The display under the pointer |
 | `redact_image` | A local image |
+| `start_recording` | A silent video of one window or of the display |
+| `pause_recording` | Pauses or resumes it, so that its thinking time is not in the video |
+| `stop_recording` | The path of the MP4, on your Desktop |
+| `recording_frame` | One moment of a video |
+
+So you can ask your agent to record a demo. While it records, a bar says so and lets you pause or stop. It cannot turn on the microphone or the Mac's sound. The video is edited and its secrets are covered when it is saved.
 
 Secrets are covered before the image reaches the agent. If text recognition fails, the agent gets an error and no image. A notice appears when an agent captures.
 

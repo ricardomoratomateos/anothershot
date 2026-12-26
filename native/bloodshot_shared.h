@@ -1,0 +1,72 @@
+// What the shim's own files share. Blood never sees this: its contract is bloodshot_mac.h.
+#ifndef BLOODSHOT_SHARED_H
+#define BLOODSHOT_SHARED_H
+
+#import <AppKit/AppKit.h>
+#import <ScreenCaptureKit/ScreenCaptureKit.h>
+
+#include "bloodshot_mac.h"
+
+extern int32_t BSPendingCapture;
+extern BOOL BSPendingQuit;
+// While set, hotkeys go here instead of starting a capture.
+extern void (^BSHotKeySink)(UInt32 identifier);
+extern NSStatusItem *BSStatus;
+
+// Keeps an image and returns its handle for Blood. 0 when `image` is nil.
+uint64_t BSStoreImage(id image);
+void BSWake(void);
+void BSPump(NSDate *deadline);
+void BSPumpFor(NSTimeInterval seconds);
+void BSRememberFrontApp(void);
+void BSRestoreFrontApp(void);
+void BSActivate(void);
+NSString *BSPath(const uint8_t *path, size_t len);
+
+typedef NS_ENUM(NSInteger, BSPillStyle) { BSPillPlain, BSPillOn, BSPillRed };
+// Drawn by hand: AppKit dims its own buttons in a window without the focus, as the bars are.
+@interface BSPill : NSButton
+- (void)showTitle:(NSString *)title symbol:(NSString *)symbol style:(BSPillStyle)style;
+@end
+BSPill *BSMakePill(NSString *title, NSString *symbol, BSPillStyle style, id target, SEL action);
+// A round one, whose name is only its tooltip.
+BSPill *BSRoundPill(NSString *symbol, NSString *name, BSPillStyle style, id target, SEL action);
+
+// Enter and Esc as global keys, for panels that never take the focus.
+enum { BS_KEY_DONE = 100, BS_KEY_CANCEL = 101 };
+void BSTakeKeys(void);
+void BSReleaseKeys(void);
+
+NSScreen *BSScreenUnderPointer(void);
+CGDirectDisplayID BSDisplayOf(NSScreen *screen);
+// The part of `region` on the display that has its centre, in AppKit coordinates.
+NSScreen *BSScreenOf(const BsRect *region, NSRect *area);
+// The same area in points, relative to the display's top-left corner.
+CGRect BSSourceRect(NSRect area, NSScreen *screen);
+
+NSPanel *BSFloatingPanel(NSRect frame);
+NSPanel *BSOutline(NSRect area);
+// A rounded bar below the area, above it, or over its bottom edge when it fills the screen.
+NSPanel *BSBar(NSSize size, NSRect area, NSRect visible);
+
+CGImageRef BSCreateImage(const uint8_t *rgba, size_t len, uint32_t width, uint32_t height) CF_RETURNS_RETAINED;
+// A round button with a backdrop, or with none when `image` is nil.
+NSButton *BSSwatch(id image, int32_t index, id target, SEL action);
+
+typedef void (^BSFinish)(id value, NSError *error);
+// Pumps the run loop until `start` finishes or the deadline passes. nil = failure.
+id BSAwait(NSDate *deadline, void (^start)(BSFinish finish));
+NSDate *BSCaptureDeadline(void);
+SCShareableContent *BSShareableContent(BOOL onScreenOnly, NSDate *deadline);
+// Everything on a display except Bloodshot's own windows.
+SCContentFilter *BSDisplayFilter(SCShareableContent *content, CGDirectDisplayID displayID);
+
+// All that the filter selects, at its native scale.
+SCStreamConfiguration *BSStillConfiguration(SCContentFilter *filter);
+// How long the window server may need to show the screen without a window that was closed.
+extern const NSTimeInterval BSRepaintDelay;
+// Makes ready what the first capture would have to wait for.
+void BSWarmOverlay(void);
+void BSWarmReader(void);
+
+#endif

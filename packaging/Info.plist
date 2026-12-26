@@ -12,6 +12,7 @@
     <key>LSMinimumSystemVersion</key><string>15.2</string>
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSMicrophoneUsageDescription</key><string>Your voice is recorded only when you turn the microphone on for a screen recording. It stays on this Mac.</string>
     <key>NSHumanReadableCopyright</key><string>MIT License</string>
 </dict>
 </plist>

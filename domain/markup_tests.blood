@@ -52,3 +52,22 @@ test "annotations can be moved and removed, and undone" {
     markup.undo()
     assert step_x(markup.annotations[0]) == 1.0
 }
+
+priv fn spotlight() -> Annotation {
+    Annotation {
+        shape: .Spotlight { from: Point { x: 0.0, y: 0.0 }, to: Point { x: 10.0, y: 10.0 } },
+        style: Style { ink: 0, scale: 1.0, filled: false },
+    }
+}
+
+test "a new spotlight takes the place of the old one" {
+    let markup = Markup.new([])
+    markup.annotate(spotlight())
+    markup.annotate(step_at(2.0))
+    markup.annotate(spotlight())
+    assert markup.annotations.len() == 2
+    assert step_x(markup.annotations[0]) == 2.0
+    assert markup.annotations[1].shape is .Spotlight { .. }
+    markup.undo()
+    assert markup.annotations[0].shape is .Spotlight { .. }
+}

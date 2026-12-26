@@ -3,20 +3,22 @@ namespace bloodshot
 struct OutputFailed { step: str }
 
 /// `bloodshot` runs the menu bar app and `bloodshot mcp` serves AI agents over stdio; `bloodshot redact IN.png OUT.png [BACKDROP]` redacts
-/// one file and can place it on a built-in backdrop.
+/// one file and can place it on a built-in backdrop; `bloodshot edit MOVIE VIDEO.mp4` opens the editor.
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
     let args = std.os.args()
-    provide { bloodshot.infrastructure.MacSys, bloodshot.application.TextRecognizer.Vision } {
+    provide { bloodshot.infrastructure.MacSys, bloodshot.infrastructure.MacInput, bloodshot.application.TextRecognizer.Vision } {
         if args.len() == 0 {
             run_app()
         } else if args.len() == 1 && args[0] == "mcp" {
             run_mcp()
+        } else if args.len() == 3 && args[0] == "edit" {
+            edit_video(args[1], args[2])
         } else if args.len() == 3 && args[0] == "redact" {
             redact_file(args[1], args[2], "")
         } else if args.len() == 4 && args[0] == "redact" {
             redact_file(args[1], args[2], args[3])
         } else {
-            std.sys.Stdio.eprintln("usage: bloodshot [mcp | redact IN.png OUT.png [dusk|lagoon|iris|graphite]]")
+            std.sys.Stdio.eprintln("usage: bloodshot [mcp | edit MOVIE VIDEO.mp4 | redact IN.png OUT.png [dusk|lagoon|iris|graphite]]")
             2
         }
     }
@@ -43,13 +45,24 @@ fn redact_file(input: str, output: str, backdrop_name: str) -> u8 needs { std.sy
     }
 }
 
-fn run_mcp() -> u8 needs { std.sys.Fs, std.sys.Stdio, bloodshot.infrastructure.MacSys, bloodshot.application.TextRecognizer } {
+fn edit_video(movie: str, video: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, bloodshot.infrastructure.MacSys, bloodshot.application.TextRecognizer } {
+    try {
+        let _ = bloodshot.infrastructure.edit_movie(movie, video, bloodshot.domain.Backdrop.presets())?
+        0
+    } catch {
+        std.sys.IoError { path, kind } => report("cannot access $path: $kind"),
+        bloodshot.infrastructure.EditorFailed { .. } => report("cannot edit the movie"),
+    }
+}
+
+fn run_mcp() -> u8 needs { std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, bloodshot.infrastructure.MacSys, bloodshot.infrastructure.MacInput, bloodshot.application.TextRecognizer } {
     try {
         bloodshot.infrastructure.serve_agents()?
         0
     } catch {
         mcp.Error { message, .. } => report(message),
         mcp.stdio.Error { message, .. } => report(message),
+        bloodshot.infrastructure.NoHomeFolder { .. } => report("the home folder was not found"),
     }
 }
 
@@ -66,12 +79,14 @@ fn run_app() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock
         let _ = bloodshot.infrastructure.MacSys.screen_access_request()
     }
     let shelf = bloodshot.infrastructure.BackdropShelf.new()
+    recover_recordings(shelf)
     loop {
         let code = bloodshot.infrastructure.MacSys.next_event()
         if bloodshot.infrastructure.AppEvent.of(code) is .Some(event) {
             match event {
                 .Quit => { break }
                 .Capture(mode) => { capture_and_review(mode, mut shelf) }
+                .Record => { record(mut shelf) }
             }
         }
     }
@@ -84,13 +99,45 @@ fn tell(message: str) needs { std.sys.Stdio, bloodshot.infrastructure.MacSys } {
     bloodshot.infrastructure.MacSys.flash_notice(message, bloodshot.infrastructure.BS_NOTICE_PROBLEM)
 }
 
+fn can_see_screen() -> bool needs { std.sys.Stdio, bloodshot.infrastructure.MacSys } {
+    if bloodshot.infrastructure.MacSys.screen_access_granted() != 0 { return true }
+    bloodshot.infrastructure.MacSys.screen_access_open_settings()
+    tell("Allow Bloodshot in Screen Recording, then open it again.")
+    false
+}
+
+fn record(mut shelf: bloodshot.infrastructure.BackdropShelf) needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, bloodshot.infrastructure.MacSys, bloodshot.application.TextRecognizer } {
+    if !can_see_screen() { return }
+    try {
+        let files = bloodshot.infrastructure.RecordingFiles.of(bloodshot.infrastructure.home_folder()?)
+        let name = bloodshot.infrastructure.capture_name()?
+        if !files.record(name)? { return }
+        let _ = shelf.refresh_wallpaper()
+        if files.edit(name, shelf.presets)? is .Some(path) {
+            bloodshot.infrastructure.MacSys.reveal_file(path)
+            tell("Saved to the Desktop.")
+        }
+    } catch {
+        bloodshot.infrastructure.RecordingFailed { .. } => tell("The recording failed. Try again."),
+        bloodshot.infrastructure.NoHomeFolder { .. } => tell("The home folder was not found."),
+        std.sys.IoError { path, kind } => tell("Cannot write $path: $kind"),
+    }
+}
+
+fn recover_recordings(shelf: bloodshot.infrastructure.BackdropShelf) needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, bloodshot.infrastructure.MacSys, bloodshot.application.TextRecognizer } {
+    try {
+        let files = bloodshot.infrastructure.RecordingFiles.of(bloodshot.infrastructure.home_folder()?)
+        if files.recover(shelf.presets)?.len() > 0 { tell("A recording that did not finish is now on the Desktop.") }
+    } catch {
+        bloodshot.infrastructure.RecordingFailed { .. } => tell("An unfinished recording could not be recovered."),
+        bloodshot.infrastructure.NoHomeFolder { .. } => tell("The home folder was not found."),
+        std.sys.IoError { path, kind } => tell("Cannot recover $path: $kind"),
+    }
+}
+
 /// One failed capture is reported and the app keeps running.
 fn capture_and_review(mode: bloodshot.infrastructure.CaptureMode, mut shelf: bloodshot.infrastructure.BackdropShelf) needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, bloodshot.infrastructure.MacSys, bloodshot.application.TextRecognizer } {
-    if bloodshot.infrastructure.MacSys.screen_access_granted() == 0 {
-        bloodshot.infrastructure.MacSys.screen_access_open_settings()
-        tell("Allow Bloodshot in Screen Recording, then open it again.")
-        return
-    }
+    if !can_see_screen() { return }
     try {
         if bloodshot.infrastructure.capture(mode)? is .Some(frame) {
             // The built-in backdrops still work without the desktop picture.
@@ -100,6 +147,7 @@ fn capture_and_review(mode: bloodshot.infrastructure.CaptureMode, mut shelf: blo
     } catch {
         bloodshot.infrastructure.CaptureFailed { .. } => tell("The capture failed. Try again."),
         OutputFailed { step } => tell("Failed: $step."),
+        bloodshot.infrastructure.NoHomeFolder { .. } => tell("The home folder was not found."),
         std.sys.IoError { path, kind } => tell("Cannot write $path: $kind"),
         image.Error.Malformed | image.Error.Unsupported => tell("The image could not be created."),
         image.Error.PixelLimit { .. } => tell("The capture is too large."),
@@ -110,7 +158,7 @@ fn capture_and_review(mode: bloodshot.infrastructure.CaptureMode, mut shelf: blo
 }
 
 /// The path every capture mode shares: redact, preview, then copy or save.
-fn review(move frame: bloodshot.domain.Frame, mut shelf: bloodshot.infrastructure.BackdropShelf) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, bloodshot.infrastructure.MacSys, bloodshot.application.TextRecognizer } fails { OutputFailed, std.sys.IoError, image.Error, bloodshot.application.RecognitionFailed, regex.Refused } {
+fn review(move frame: bloodshot.domain.Frame, mut shelf: bloodshot.infrastructure.BackdropShelf) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, bloodshot.infrastructure.MacSys, bloodshot.application.TextRecognizer } fails { OutputFailed, bloodshot.infrastructure.NoHomeFolder, std.sys.IoError, image.Error, bloodshot.application.RecognitionFailed, regex.Refused } {
     // Kept only while the review is open, so that the user can change what is hidden.
     let original = frame.clone()
     let rects: Vec<bloodshot.domain.PixelRect> = []
@@ -123,7 +171,7 @@ fn review(move frame: bloodshot.domain.Frame, mut shelf: bloodshot.infrastructur
             fail OutputFailed { step: "copying to the clipboard" }
         }
     } else if decision == bloodshot.infrastructure.BS_PREVIEW_SAVE {
-        let path = screenshot_path()?
+        let path = "${bloodshot.infrastructure.home_folder()?}/Desktop/${bloodshot.infrastructure.capture_name()?}.png"
         std.sys.Fs.write(path, bloodshot.infrastructure.encode_png(shelf.finish(move frame))?)?
     } else if decision == bloodshot.infrastructure.BS_PREVIEW_COPY_TEXT {
         if bloodshot.infrastructure.MacSys.clipboard_write_text(bloodshot.application.read_text(frame)?) != 1 {
@@ -134,13 +182,4 @@ fn review(move frame: bloodshot.domain.Frame, mut shelf: bloodshot.infrastructur
             fail OutputFailed { step: "pinning the capture" }
         }
     }
-}
-
-/// `~/Desktop/Bloodshot-<local time>.png`.
-fn screenshot_path() -> str needs { std.sys.Env, std.sys.Clock } fails { OutputFailed, std.sys.IoError } {
-    let .Some(home) = std.sys.Env.var("HOME") else { fail OutputFailed { step: "finding the home folder" } }
-    let now = std.sys.Clock.wall()
-    let local = std.time.at_offset(now, std.sys.Clock.zone_offset(now)?)
-    let stamp = std.time.format_civil(local, "%Y-%m-%d-%H%M%S")
-    "$home/Desktop/Bloodshot-$stamp.png"
 }

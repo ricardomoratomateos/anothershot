@@ -54,6 +54,14 @@ pub fn PixelRect.same_place(a: PixelRect, b: PixelRect) -> bool {
     x >= a.left && x < a.right && y >= a.top && y < a.bottom
 }
 
+/// `rows` further down, cut to the image. `.None` when nothing of it is left inside.
+pub fn PixelRect.shifted(rect: PixelRect, rows: i64, height: u32) -> Option<PixelRect> {
+    let top = std.num.max(rect.top.to_i64() + rows, 0)
+    let bottom = std.num.min(rect.bottom.to_i64() + rows, height.to_i64())
+    if bottom <= top { return .None }
+    .Some(PixelRect { left: rect.left, top: top.to_u32(), right: rect.right, bottom: bottom.to_u32() })
+}
+
 pub fn PixelRect.union(a: PixelRect, b: PixelRect) -> PixelRect {
     PixelRect {
         left: std.num.min(a.left, b.left),

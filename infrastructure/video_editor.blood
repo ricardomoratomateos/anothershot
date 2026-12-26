@@ -1,0 +1,212 @@
+/// The window where a recording becomes a video.
+namespace bloodshot.infrastructure
+
+@derive(Copy)
+pub struct EditorFailed {}
+
+@derive(Copy, Eq, Show)
+pub enum EditorOutcome {
+    Exported,
+    Discarded,
+}
+
+/// The pictures of the movie that the editor has open.
+layer bloodshot.application.MovieFrames.Editor: bloodshot.application.MovieFrames needs { MacSys } {
+    fn next(mut luma: Vec<u8>) -> Option<bloodshot.application.FrameTime> fails { bloodshot.application.MovieUnreadable } {
+        let from = 0.0
+        let until = 0.0
+        let result = MacSys.editor_next_frame(mut luma, mut from, mut until)
+        if result < 0 { fail bloodshot.application.MovieUnreadable {} }
+        if result == 0 { .None } else { .Some(bloodshot.application.FrameTime { from, until }) }
+    }
+
+    fn pixels(band: bloodshot.domain.Band) -> Vec<u8> fails { bloodshot.application.MovieUnreadable } {
+        let width = MacSys.editor_width().to_u64()
+        let rows: Vec<u8> = Vec.filled(width * band.rows().to_u64() * 4, 0)
+        if MacSys.editor_frame_rows(band.top, band.bottom, mut rows) != 1 { fail bloodshot.application.MovieUnreadable {} }
+        rows
+    }
+}
+
+@derive(Copy, Eq)
+enum Search {
+    Running,
+    Done,
+    Failed,
+}
+
+/// A recording with its automatic edit, open in the editor of the shim.
+struct VideoEditor {
+    priv info: BsMovieInfo
+    priv poses: Vec<bloodshot.domain.PointerPose>
+    priv edit: bloodshot.domain.VideoEdit
+    priv scan: bloodshot.application.MovieScan
+    priv search: Search
+}
+
+/// `pointer` is what the recorder wrote next to the movie.
+fn VideoEditor.open(movie: str, pointer: str, backdrops: Vec<bloodshot.domain.Backdrop>, with_window: bool) -> VideoEditor needs { MacSys } fails { EditorFailed } {
+    let strip = std.bytes.Bytes.new()
+    for backdrop in backdrops { strip.push_bytes(backdrop.pixels) }
+    let layout = BsBackdrops {
+        width: bloodshot.domain.BACKDROP_WIDTH,
+        height: bloodshot.domain.BACKDROP_HEIGHT,
+        count: backdrops.len().to_u32(),
+        margin: 0,
+        radius: 0.0,
+    }
+    let info = BsMovieInfo { seconds: 0.0, width: 0, height: 0 }
+    if MacSys.editor_open(movie, if with_window { 1 } else { 0 }, strip.view_of(), layout, mut info) != 1 { fail EditorFailed {} }
+    let track = bloodshot.domain.PointerTrack.parse(pointer)
+    let zooms = bloodshot.domain.automatic_zooms(track.clicks(), info.seconds)
+    let editor = VideoEditor {
+        info,
+        poses: track.poses(info.seconds),
+        edit: bloodshot.domain.VideoEdit.of(info.seconds, move zooms, if backdrops.is_empty() { .None } else { .Some(0) }),
+        scan: bloodshot.application.MovieScan.new(info.width, info.height),
+        search: .Running,
+    }
+    editor.show() catch {
+        err => {
+            MacSys.editor_close()
+            fail err
+        }
+    }
+    editor
+}
+
+/// Lets the user edit until the video is at `path` or is not wanted. Meanwhile it looks for secrets.
+fn VideoEditor.run(mut editor: VideoEditor, path: str) -> EditorOutcome needs { MacSys, std.sys.Fs, bloodshot.application.TextRecognizer } fails { EditorFailed, std.sys.IoError } {
+    let wants_export = false
+    loop {
+        let is_searching = editor.search == Search.Running
+        if wants_export && !is_searching {
+            wants_export = false
+            if editor.export(path)? { return .Exported }
+        }
+        let asked = BsEdit { kind: BS_EDIT_NOTHING, index: 0, from: 0.0, to: 0.0 }
+        MacSys.editor_wait(mut asked, if is_searching { 1 } else { 0 })
+        match asked.kind {
+            BS_EDIT_NOTHING => editor.search_on()?,
+            BS_EDIT_DISCARD => { return .Discarded }
+            BS_EDIT_EXPORT => { wants_export = true }
+            _ => {
+                editor.edit.apply(asked)
+                editor.show()?
+            }
+        }
+    }
+}
+
+/// Finds and covers every secret. Fails when the movie cannot be checked.
+fn VideoEditor.hide_secrets(mut editor: VideoEditor) needs { MacSys, bloodshot.application.TextRecognizer } fails { EditorFailed } {
+    while editor.search == Search.Running { editor.search_on()? }
+    if editor.search == Search.Failed { fail EditorFailed {} }
+}
+
+/// Looks at one more picture.
+priv fn VideoEditor.search_on(mut editor: VideoEditor) needs { MacSys, bloodshot.application.TextRecognizer } fails { EditorFailed } {
+    let reached = try { provide { bloodshot.application.MovieFrames.Editor } { editor.scan.step()? } } catch {
+        // Whatever it was, the user reads "Secrets were not checked" and decides.
+        bloodshot.application.MovieUnreadable { .. } | bloodshot.application.RecognitionFailed { .. }
+        | regex.Refused { .. } | bloodshot.domain.BadFrame { .. } => {
+            editor.search = .Failed
+            MacSys.editor_progress(-1.0)
+            return
+        }
+    }
+    if reached is .Some(second) {
+        MacSys.editor_progress(std.f64.min(second / editor.info.seconds, 0.99))
+        return
+    }
+    editor.search = .Done
+    let covers: Vec<BsCover> = []
+    for cover in editor.scan.covers {
+        covers.push(BsCover {
+            from: cover.from,
+            until: std.f64.min(cover.until, editor.info.seconds),
+            x: (cover.left - bloodshot.domain.GLASS_EDGE.to_i64()).to_f64(),
+            y: (cover.top - bloodshot.domain.GLASS_EDGE.to_i64()).to_f64(),
+            pane: cover.pane,
+        })
+    }
+    let panes: Vec<BsPane> = []
+    let pixels = std.bytes.Bytes.new()
+    for pane in editor.scan.panes {
+        panes.push(BsPane { offset: pixels.len(), width: pane.width, height: pane.height })
+        pixels.push_bytes(pane.pixels)
+    }
+    if MacSys.editor_covers(covers, panes, pixels.view_of(), editor.scan.found.to_u32()) != 1 { fail EditorFailed {} }
+    MacSys.editor_progress(1.0)
+    editor.show()?
+}
+
+/// `false` when the user stopped it.
+fn VideoEditor.export(_editor: VideoEditor, path: str) -> bool needs { MacSys, std.sys.Fs } fails { EditorFailed, std.sys.IoError } {
+    let result = MacSys.editor_export(path)
+    if result == 1 { return true }
+    std.sys.Fs.remove_tree(path)?
+    if result == 0 { fail EditorFailed {} }
+    false
+}
+
+priv fn VideoEditor.show(editor: VideoEditor) needs { MacSys } fails { EditorFailed } {
+    let state = editor.edit.now.clone()
+    let width = editor.info.width.to_u64().to_f64()
+    let height = editor.info.height.to_u64().to_f64()
+    let canvas = bloodshot.domain.Canvas.around(width, height, state.format, state.backdrop is .Some(_))
+    let camera = bloodshot.domain.camera_shots(state.zooms, editor.poses, width, height)
+    let shots: Vec<BsShot> = []
+    for index in 0..camera.len() {
+        let pose = editor.poses[index]
+        shots.push(BsShot {
+            x: camera[index].x,
+            y: camera[index].y,
+            scale: camera[index].scale,
+            pointer_x: pose.x,
+            pointer_y: pose.y,
+            press: pose.press,
+            shape: pose.shape.code().to_i32(),
+            unused: 0,
+        })
+    }
+    let clips: Vec<BsClip> = []
+    for clip in state.clips { clips.push(BsClip { from: clip.from, to: clip.to, speed: clip.speed }) }
+    let zooms: Vec<BsZoom> = []
+    for zoom in state.zooms { zooms.push(BsZoom { from: zoom.from, to: zoom.to, scale: zoom.scale }) }
+    let picture = BsCanvas {
+        x: canvas.x,
+        y: canvas.y,
+        scale: canvas.scale,
+        radius: canvas.radius,
+        width: canvas.width,
+        height: canvas.height,
+        backdrop: if state.backdrop is .Some(index) { index.to_i32() } else { -1 },
+        format: match state.format { .Original => 0, .Wide => 1, .Square => 2, .Tall => 3 },
+        hides_secrets: if state.hides_secrets { 1 } else { 0 },
+        unused: 0,
+    }
+    if MacSys.editor_update(picture, shots, clips, zooms) != 1 { fail EditorFailed {} }
+}
+
+priv fn bloodshot.domain.VideoEdit.apply(mut edit: bloodshot.domain.VideoEdit, asked: BsEdit) {
+    if asked.kind == BS_EDIT_UNDO { return edit.undo() }
+    if asked.kind == BS_EDIT_SECRETS { return edit.toggle_secrets() }
+    if asked.kind == BS_EDIT_BACKDROP {
+        return edit.set_backdrop(if asked.index < 0 { .None } else { .Some(asked.index.to_u32()) })
+    }
+    if asked.index < 0 { return }
+    let index = asked.index.to_u64()
+    match asked.kind {
+        BS_EDIT_SPLIT => edit.split(index, asked.from),
+        BS_EDIT_CUT => edit.remove_clip(index),
+        BS_EDIT_TRIM => edit.trim(index, asked.from, asked.to),
+        BS_EDIT_SPEED => edit.next_speed(index),
+        BS_EDIT_ZOOM_ADD => edit.add_zoom(asked.from),
+        BS_EDIT_ZOOM_MOVE => edit.move_zoom(index, asked.from, asked.to),
+        BS_EDIT_ZOOM_SCALE => edit.next_zoom_scale(index),
+        BS_EDIT_ZOOM_CUT => edit.remove_zoom(index),
+        BS_EDIT_FORMAT => edit.set_format(match index { 1 => .Wide, 2 => .Square, 3 => .Tall, _ => .Original }),
+        _ => (),
+    }
+}

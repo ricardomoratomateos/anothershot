@@ -1,0 +1,241 @@
+/// Finds the secrets of a movie and where each one is at every moment.
+namespace bloodshot.application
+
+/// A picture that keeps changing is read this often, in seconds. Reading it 60 times a second would
+/// take longer than the user will wait.
+priv const READ_EVERY: f64 = 0.15
+/// And what was read already, to make sure, after this long.
+priv const READ_AGAIN: f64 = 0.45
+/// A secret is hidden from this long before it was recognised: until then it was arriving, or half typed.
+priv const HIDDEN_BEFORE: f64 = 0.5
+/// And this long after it could not be found again: it may be leaving, or was misread.
+priv const HIDDEN_AFTER: f64 = 0.5
+
+/// Port: the pictures of a movie, in order, with the seconds that each one is on screen.
+pub service MovieFrames {
+    /// Moves to the next picture and copies its brightness, one byte per pixel. `.None` at the end.
+    fn next(mut luma: Vec<u8>) -> Option<FrameTime> fails { MovieUnreadable };
+    /// Rows of the current picture in RGBA.
+    fn pixels(band: bloodshot.domain.Band) -> Vec<u8> fails { MovieUnreadable };
+}
+
+@derive(Copy)
+pub struct MovieUnreadable {}
+
+@derive(Copy)
+pub struct FrameTime {
+    pub from: f64
+    pub until: f64
+}
+
+/// A pane of glass over a place of the movie for some seconds.
+@derive(Copy, Eq, Show)
+pub struct MovieCover {
+    pub from: f64
+    pub until: f64
+    pub left: i64
+    pub top: i64
+    /// Which of `MovieScan.panes`.
+    pub pane: u64
+}
+
+/// A secret that is, or was a moment ago, on screen.
+@derive(Copy)
+struct Sighting {
+    kind: bloodshot.domain.SecretKind
+    rect: bloodshot.domain.PixelRect
+    pane: u64
+    since: f64
+    /// When it stopped being where it was expected.
+    lost: Option<f64>
+}
+
+@derive(Copy)
+struct PastScroll {
+    at: f64
+    rows: i64
+}
+
+/// Reads a movie a picture at a time, so that whoever runs it can do other things in between.
+pub struct MovieScan {
+    pub covers: Vec<MovieCover>
+    pub panes: Vec<bloodshot.domain.Frame>
+    /// How many different secrets were found.
+    pub found: u64
+    priv width: u32
+    priv height: u32
+    priv watch: bloodshot.domain.ScreenWatch
+    priv luma: Vec<u8>
+    priv sightings: Vec<Sighting>
+    priv scrolls: Vec<PastScroll>
+    priv last_read: f64
+}
+
+pub fn MovieScan.new(width: u32, height: u32) -> MovieScan {
+    MovieScan {
+        covers: [],
+        panes: [],
+        found: 0,
+        width,
+        height,
+        watch: bloodshot.domain.ScreenWatch.new(width, height),
+        luma: Vec.filled(width.to_u64() * height.to_u64(), 0),
+        sightings: [],
+        scrolls: [],
+        last_read: -1.0,
+    }
+}
+
+/// Handles one picture. The second it reached, or `.None` when the movie is over.
+pub fn MovieScan.step(mut scan: MovieScan) -> Option<f64> needs { MovieFrames, TextRecognizer } fails { MovieUnreadable, RecognitionFailed, regex.Refused, bloodshot.domain.BadFrame } {
+    let .Some(time) = MovieFrames.next(mut scan.luma)? else {
+        scan.close(std.f64.INFINITY)
+        return .None
+    }
+    let change = scan.watch.compare(scan.luma)
+    let is_lost = false
+    if !change.is_none() {
+        is_lost = scan.follow(change, time.from)
+        if change.scroll != 0 { scan.scrolls.push(PastScroll { at: time.from, rows: change.scroll }) }
+        scan.watch.accept(scan.luma, change)
+    }
+    scan.drop_lost(time.from)
+    // A secret that was lost sight of can still be there: only reading its place again tells.
+    for sighting in scan.sightings { if sighting.lost is .Some(_) { scan.watch.read_again(sighting.rect) } }
+    let wait = if scan.watch.has_new() { READ_EVERY } else { READ_AGAIN }
+    let is_due = time.from - scan.last_read >= wait || time.until - time.from >= READ_EVERY
+    if (is_due || is_lost) && scan.watch.has_unread() {
+        scan.read(time.from)?
+        scan.last_read = time.from
+    }
+    .Some(time.until)
+}
+
+/// Moves the secrets with what they are written on. `true` when one is not where it should be.
+priv fn MovieScan.follow(mut scan: MovieScan, change: bloodshot.domain.ScreenChange, now: f64) -> bool {
+    let is_lost = false
+    for index in 0..scan.sightings.len() {
+        let rect = scan.sightings[index].rect
+        if scan.sightings[index].lost is .None && scan.watch.still_shows(scan.luma, rect, 0) { continue }
+        if change.scroll == 0 {
+            is_lost = true
+            if scan.sightings[index].lost is .None { scan.sightings[index].lost = .Some(now) }
+            continue
+        }
+        scan.end_cover(index, now)
+        let .Some(moved) = rect.shifted(change.scroll, scan.height) else {
+            scan.sightings[index].lost = .Some(now - HIDDEN_AFTER)
+            continue
+        }
+        if scan.sightings[index].lost is .None && !scan.watch.still_shows(scan.luma, moved, change.scroll) {
+            is_lost = true
+            scan.sightings[index].lost = .Some(now)
+        }
+        scan.sightings[index].rect = moved
+        scan.sightings[index].since = now
+    }
+    is_lost
+}
+
+priv fn MovieScan.drop_lost(mut scan: MovieScan, now: f64) {
+    let kept: Vec<Sighting> = []
+    for index in 0..scan.sightings.len() {
+        if scan.sightings[index].lost is .Some(at) {
+            if now - at >= HIDDEN_AFTER {
+                scan.end_cover(index, now)
+                continue
+            }
+        }
+        kept.push(scan.sightings[index])
+    }
+    scan.sightings = move kept
+}
+
+priv fn MovieScan.read(mut scan: MovieScan, now: f64) needs { MovieFrames, TextRecognizer } fails { MovieUnreadable, RecognitionFailed, regex.Refused, bloodshot.domain.BadFrame } {
+    let bands = scan.watch.take_unread()
+    // The lines of a private key are only known by the header above them.
+    if scan.sees_private_key() { bands = [bloodshot.domain.Band { top: 0, bottom: scan.height }] }
+    for band in bands {
+        let frame = bloodshot.domain.Frame.of(scan.width, band.rows(), MovieFrames.pixels(band)?)?
+        for found in find_secrets(frame)? {
+            scan.see(found, band, frame, now)
+        }
+    }
+}
+
+priv fn MovieScan.sees_private_key(scan: MovieScan) -> bool {
+    for sighting in scan.sightings { if sighting.kind == bloodshot.domain.SecretKind.PrivateKey { return true } }
+    false
+}
+
+priv fn MovieScan.see(mut scan: MovieScan, found: Redaction, band: bloodshot.domain.Band, frame: bloodshot.domain.Frame, now: f64) {
+    let rect = bloodshot.domain.PixelRect {
+        left: found.rect.left,
+        top: found.rect.top + band.top,
+        right: found.rect.right,
+        bottom: found.rect.bottom + band.top,
+    }
+    for index in 0..scan.sightings.len() {
+        let known = scan.sightings[index].rect
+        if !known.same_place(rect) { continue }
+        scan.sightings[index].lost = .None
+        // Never smaller: two readings of the same text differ by some pixels.
+        let whole = known.union(rect)
+        if whole != known {
+            scan.end_cover(index, now)
+            scan.sightings[index].rect = whole
+            scan.sightings[index].since = now
+            scan.sightings[index].pane = scan.add_pane(frame, whole, band)
+        }
+        return
+    }
+    let pane = scan.add_pane(frame, rect, band)
+    scan.found += 1
+    scan.sightings.push(Sighting { kind: found.kind, rect, pane, since: now, lost: .None })
+    scan.cover_past(rect, pane, now)
+}
+
+/// Where the secret was just before, going back through the scrolls.
+priv fn MovieScan.cover_past(mut scan: MovieScan, rect: bloodshot.domain.PixelRect, pane: u64, now: f64) {
+    let start = std.f64.max(0.0, now - HIDDEN_BEFORE)
+    let until = now
+    let top = rect.top.to_i64()
+    let index = scan.scrolls.len()
+    while index > 0 && scan.scrolls[index - 1].at > start {
+        let scroll = scan.scrolls[index - 1]
+        if scroll.at < until { scan.add_cover(rect.left.to_i64(), top, pane, scroll.at, until) }
+        top -= scroll.rows
+        until = scroll.at
+        index -= 1
+    }
+    scan.add_cover(rect.left.to_i64(), top, pane, start, until)
+}
+
+priv fn MovieScan.end_cover(mut scan: MovieScan, index: u64, now: f64) {
+    let rect = scan.sightings[index].rect
+    scan.add_cover(rect.left.to_i64(), rect.top.to_i64(), scan.sightings[index].pane, scan.sightings[index].since, now)
+}
+
+priv fn MovieScan.add_cover(mut scan: MovieScan, left: i64, top: i64, pane: u64, from: f64, until: f64) {
+    if until <= from { return }
+    scan.covers.push(MovieCover { from, until, left, top, pane })
+}
+
+priv fn MovieScan.close(mut scan: MovieScan, end: f64) {
+    for index in 0..scan.sightings.len() { scan.end_cover(index, end) }
+    scan.sightings = []
+}
+
+priv fn MovieScan.add_pane(mut scan: MovieScan, frame: bloodshot.domain.Frame, rect: bloodshot.domain.PixelRect, band: bloodshot.domain.Band) -> u64 {
+    // Only its size and the colours around it matter, so it may reach out of the band.
+    let local = bloodshot.domain.PixelRect {
+        left: rect.left,
+        top: if rect.top > band.top { rect.top - band.top } else { 0 },
+        right: rect.right,
+        bottom: std.num.min(rect.bottom, band.bottom) - band.top,
+    }
+    let rows = rect.bottom - rect.top
+    if local.bottom - local.top < rows { local.bottom = local.top + rows }
+    scan.panes.push(frame.glass(local))
+    scan.panes.len() - 1
+}

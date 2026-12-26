@@ -16,6 +16,7 @@ pub const BS_TOOL_ARROW: i32 = 1
 pub const BS_TOOL_BOX: i32 = 2
 pub const BS_TOOL_STEP: i32 = 3
 pub const BS_TOOL_TEXT: i32 = 4
+pub const BS_TOOL_SPOT: i32 = 5
 
 @repr(C) @derive(Copy)
 pub struct BsMark {
@@ -35,6 +36,9 @@ pub struct BsMark {
 pub const BS_SCROLL_GO_ON: i32 = 0
 pub const BS_SCROLL_DONE: i32 = 1
 
+pub const BS_TARGET_AREA: i32 = 0
+pub const BS_TARGET_WINDOW: i32 = 1
+
 pub const BS_NOTICE_AGENT: i32 = 0
 pub const BS_NOTICE_PROBLEM: i32 = 1
 
@@ -47,12 +51,128 @@ pub struct BsRect {
 }
 
 @repr(C) @derive(Copy)
+pub struct BsTarget {
+    pub area: BsRect
+    pub kind: i32
+    pub window_id: u32
+    /// The area as it was when the overlay opened, an image handle. 0 = none.
+    pub picture: u64
+}
+
+@repr(C) @derive(Copy)
+pub struct BsRecordOptions {
+    pub microphone: i32
+    pub system_audio: i32
+    pub agent: i32
+}
+
+@repr(C) @derive(Copy)
 pub struct BsBackdrops {
     pub width: u32
     pub height: u32
     pub count: u32
     pub margin: u32
     pub radius: f64
+}
+
+@repr(C)
+@derive(Copy)
+pub struct BsShot {
+    pub x: f64
+    pub y: f64
+    pub scale: f64
+    pub pointer_x: f64
+    pub pointer_y: f64
+    pub press: f64
+    pub shape: i32
+    pub unused: i32
+}
+
+@repr(C)
+@derive(Copy)
+pub struct BsClip {
+    pub from: f64
+    pub to: f64
+    pub speed: f64
+}
+
+@repr(C)
+@derive(Copy)
+pub struct BsZoom {
+    pub from: f64
+    pub to: f64
+    pub scale: f64
+}
+
+@repr(C)
+@derive(Copy)
+pub struct BsCanvas {
+    pub x: f64
+    pub y: f64
+    pub scale: f64
+    pub radius: f64
+    pub width: u32
+    pub height: u32
+    pub backdrop: i32
+    pub format: i32
+    pub hides_secrets: i32
+    pub unused: i32
+}
+
+@repr(C)
+@derive(Copy)
+pub struct BsEdit {
+    pub kind: i32
+    pub index: i32
+    pub from: f64
+    pub to: f64
+}
+
+@repr(C)
+@derive(Copy)
+pub struct BsMovieInfo {
+    pub seconds: f64
+    pub width: u32
+    pub height: u32
+}
+
+pub const BS_EDIT_NOTHING: i32 = 0
+pub const BS_EDIT_EXPORT: i32 = 1
+pub const BS_EDIT_DISCARD: i32 = 2
+pub const BS_EDIT_SPLIT: i32 = 3
+pub const BS_EDIT_CUT: i32 = 4
+pub const BS_EDIT_TRIM: i32 = 5
+pub const BS_EDIT_SPEED: i32 = 6
+pub const BS_EDIT_ZOOM_ADD: i32 = 7
+pub const BS_EDIT_ZOOM_MOVE: i32 = 8
+pub const BS_EDIT_ZOOM_SCALE: i32 = 9
+pub const BS_EDIT_ZOOM_CUT: i32 = 10
+pub const BS_EDIT_BACKDROP: i32 = 11
+pub const BS_EDIT_FORMAT: i32 = 12
+pub const BS_EDIT_UNDO: i32 = 13
+pub const BS_EDIT_SECRETS: i32 = 14
+
+@repr(C)
+@derive(Copy)
+pub struct BsCover {
+    pub from: f64
+    pub until: f64
+    pub x: f64
+    pub y: f64
+    pub pane: u64
+}
+
+@repr(C)
+@derive(Copy)
+pub struct BsPane {
+    pub offset: u64
+    pub width: u32
+    pub height: u32
+}
+
+/// Apart from `MacSys` because it is the only call that any thread may make.
+pub shareable extern service MacInput {
+    fn record_wait_input() -> i32 = "bs_record_wait_input"
 }
 
 pub extern service MacSys {
@@ -63,6 +183,26 @@ pub extern service MacSys {
     fn screen_access_open_settings() = "bs_screen_access_open_settings"
     fn select_region(mut out: BsRect) -> i32 = "bs_select_region"
     fn select_window(mut out_window_id: u32) -> i32 = "bs_select_window"
+    fn select_target(offers_screen: i32, mut out: BsTarget) -> i32 = "bs_select_target"
+    fn record_setup(target: BsTarget, mut options: BsRecordOptions) -> i32 = "bs_record_setup"
+    fn record_begin(target: BsTarget, options: BsRecordOptions, path: [u8]) -> i32 = "bs_record_begin"
+    fn record_wait() = "bs_record_wait"
+    fn record_target(window_id: u32, mut out: BsTarget) -> i32 = "bs_record_target"
+    fn record_pause(paused: i32) -> i32 = "bs_record_pause"
+    fn record_ended() -> i32 = "bs_record_ended"
+    fn editor_open(path: [u8], with_window: i32, backdrops: [u8], layout: BsBackdrops, mut info: BsMovieInfo) -> i32 = "bs_editor_open"
+    fn editor_update(canvas: BsCanvas, shots: [BsShot], clips: [BsClip], zooms: [BsZoom]) -> i32 = "bs_editor_update"
+    fn editor_wait(mut edit: BsEdit, busy: i32) = "bs_editor_wait"
+    fn editor_next_frame(mut luma: [u8], mut from: f64, mut until: f64) -> i32 = "bs_editor_next_frame"
+    fn editor_frame_rows(top: u32, bottom: u32, mut rgba: [u8]) -> i32 = "bs_editor_frame_rows"
+    fn editor_covers(covers: [BsCover], panes: [BsPane], rgba: [u8], found: u32) -> i32 = "bs_editor_covers"
+    fn editor_width() -> u32 = "bs_editor_width"
+    fn editor_progress(done: f64) = "bs_editor_progress"
+    fn editor_export(path: [u8]) -> i32 = "bs_editor_export"
+    fn editor_close() = "bs_editor_close"
+    fn movie_frame(path: [u8], second: f64) -> u64 = "bs_movie_frame"
+    fn record_end() -> i32 = "bs_record_end"
+    fn reveal_file(path: [u8]) = "bs_reveal_file"
     fn capture_region(area: BsRect) -> u64 = "bs_capture_region"
     fn capture_window(window_id: u32) -> u64 = "bs_capture_window"
     fn capture_screen() -> u64 = "bs_capture_screen"

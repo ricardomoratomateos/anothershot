@@ -1,0 +1,67 @@
+namespace bloodshot.application
+
+priv const SIDE: u32 = 200
+priv const EMPTY: u8 = 40
+priv const WITH_KEY: u8 = 90
+
+/// A movie whose picture at any moment is one flat colour, half a second each.
+priv layer MovieFrames.Fake(colors: Vec<u8>): MovieFrames {
+    let shown: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new(std.sync.Mutex.new(0))
+    fn next(mut luma: Vec<u8>) -> Option<FrameTime> {
+        let index = std.sync.Shared.with_mutex<u64, u64>(shown, |mut count: u64| -> u64 { count += 1; count - 1 })
+        if index >= colors.len() { return .None }
+        luma = Vec.filled(luma.len(), colors[index])
+        .Some(FrameTime { from: index.to_f64() * 0.5, until: index.to_f64() * 0.5 + 0.5 })
+    }
+    fn pixels(band: bloodshot.domain.Band) -> Vec<u8> {
+        let index = std.sync.Shared.with_mutex<u64, u64>(shown, |mut count: u64| -> u64 { count - 1 })
+        Vec.filled(SIDE.to_u64() * band.rows().to_u64() * 4, colors[index])
+    }
+}
+
+/// Reads an email in the pictures of one colour, 60 pixels from the top of what it is given.
+priv layer TextRecognizer.ByColor: TextRecognizer {
+    fn recognize(pixels: [u8], _width: u32, _height: u32) -> u64 { if pixels[0] == WITH_KEY { 1 } else { 0 } }
+    fn line_count(recognition: u64) -> u32 { recognition.to_u32() }
+    fn line_text(_recognition: u64, _line: u32) -> str { "jane@example.com" }
+    fn locate(_recognition: u64, _line: u32, _span: bloodshot.domain.TextSpan) -> bloodshot.domain.BoundingBox {
+        bloodshot.domain.BoundingBox { x: 20.0, y: 60.0, w: 100.0, h: 12.0 }
+    }
+    fn release(_recognition: u64) {}
+}
+
+priv fn covered(colors: Vec<u8>) -> MovieScan fails { MovieUnreadable, RecognitionFailed, regex.Refused, bloodshot.domain.BadFrame } {
+    let scan = MovieScan.new(SIDE, SIDE)
+    provide { MovieFrames.Fake(colors), TextRecognizer.ByColor } {
+        while scan.step()? is .Some(_) {}
+    }
+    scan
+}
+
+priv fn is_covered_at(scan: MovieScan, second: f64) -> bool {
+    for cover in scan.covers { if second >= cover.from && second < cover.until { return true } }
+    false
+}
+
+test "a secret is hidden from before it was read until after it is gone" {
+    let scan = covered([EMPTY, EMPTY, EMPTY, WITH_KEY, WITH_KEY, EMPTY, EMPTY, EMPTY, EMPTY])?
+    assert scan.found == 1
+    assert !is_covered_at(scan, 0.9)
+    assert is_covered_at(scan, 1.1)
+    assert is_covered_at(scan, 1.5)
+    assert is_covered_at(scan, 2.4)
+    assert is_covered_at(scan, 2.6)
+    assert !is_covered_at(scan, 3.9)
+}
+
+test "a secret that is still there at the end is hidden until the end" {
+    let scan = covered([WITH_KEY, WITH_KEY])?
+    assert scan.found == 1
+    assert is_covered_at(scan, 0.0)
+    assert is_covered_at(scan, 100.0)
+}
+
+test "a movie without secrets has no covers" {
+    let scan = covered([EMPTY, EMPTY])?
+    assert scan.found == 0 && scan.covers.is_empty()
+}

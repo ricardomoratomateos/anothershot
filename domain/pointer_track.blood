@@ -1,0 +1,253 @@
+namespace bloodshot.domain
+
+pub const FRAMES_PER_SECOND: u64 = 60
+
+priv const FRAME_SECONDS: f64 = 1.0 / 60.0
+/// Stiffness of the cursor's spring, per second.
+priv const CURSOR_RATE: f64 = 20.0
+/// Samples further apart than this are a pause, not a move.
+priv const LONGEST_MOVE_GAP: f64 = 0.1
+/// Around a click the cursor sits on the clicked point for this long on each side, so that the
+/// frames next to the click show it there, and then eases back to the smoothed path.
+priv const CLICK_HOLD: f64 = 1.0 / 60.0
+priv const CLICK_BLEND: f64 = 0.2
+priv const PRESS_IN: f64 = 0.08
+priv const PRESS_OUT: f64 = 0.18
+
+@derive(Copy, Eq, Show)
+pub enum PointerShape {
+    Arrow
+    Text
+    Hand
+    OpenHand
+    ClosedHand
+    Crosshair
+    ResizeHorizontal
+    ResizeVertical
+    Hidden
+}
+
+pub fn PointerShape.of(code: u32) -> PointerShape {
+    match code {
+        1 => .Text,
+        2 => .Hand,
+        3 => .OpenHand,
+        4 => .ClosedHand,
+        5 => .Crosshair,
+        6 => .ResizeHorizontal,
+        7 => .ResizeVertical,
+        8 => .Hidden,
+        _ => .Arrow,
+    }
+}
+
+pub fn PointerShape.code(shape: PointerShape) -> u32 {
+    match shape {
+        .Arrow => 0,
+        .Text => 1,
+        .Hand => 2,
+        .OpenHand => 3,
+        .ClosedHand => 4,
+        .Crosshair => 5,
+        .ResizeHorizontal => 6,
+        .ResizeVertical => 7,
+        .Hidden => 8,
+    }
+}
+
+@derive(Copy, Eq)
+enum SampleKind {
+    Moved
+    Down
+    Up
+}
+
+@derive(Copy)
+struct Sample {
+    kind: SampleKind
+    at: f64
+    x: f64
+    y: f64
+    shape: PointerShape
+}
+
+/// What the pointer did during a recording, in time order.
+pub struct PointerTrack {
+    priv samples: Vec<Sample>
+}
+
+@derive(Copy)
+pub struct Click {
+    pub at: f64
+    pub x: f64
+    pub y: f64
+}
+
+/// How to draw the pointer in one output frame. `press` goes from 0 (up) to 1 (down).
+@derive(Copy)
+pub struct PointerPose {
+    pub x: f64
+    pub y: f64
+    pub shape: PointerShape
+    pub press: f64
+}
+
+/// Lines that cannot be trusted are dropped: the file may come from a crashed recording.
+pub fn PointerTrack.parse(text: str) -> PointerTrack {
+    let samples: Vec<Sample> = []
+    let latest = 0.0
+    for line in text.lines() {
+        let .Some(sample) = parse_sample(line) else { continue }
+        if sample.at < latest { continue }
+        latest = sample.at
+        samples.push(sample)
+    }
+    PointerTrack { samples }
+}
+
+priv fn parse_sample(line: str) -> Option<Sample> {
+    let fields = line.split(" ")
+    if fields.len() != 5 { return .None }
+    let kind = if fields[0] == "m" {
+        SampleKind.Moved
+    } else if fields[0] == "d" {
+        SampleKind.Down
+    } else if fields[0] == "u" {
+        SampleKind.Up
+    } else {
+        return .None
+    }
+    let at = std.num.parse_f64(fields[1]) ?? std.f64.NAN
+    let x = std.num.parse_f64(fields[2]) ?? std.f64.NAN
+    let y = std.num.parse_f64(fields[3]) ?? std.f64.NAN
+    if !(std.f64.is_finite(at) && std.f64.is_finite(x) && std.f64.is_finite(y)) { return .None }
+    // No shape has this code, so it marks a field that is not a number.
+    let code = std.num.parse_u32(fields[4]) ?? std.u32.MAX
+    if code == std.u32.MAX { return .None }
+    .Some(Sample { kind, at, x, y, shape: PointerShape.of(code) })
+}
+
+pub fn PointerTrack.clicks(track: PointerTrack) -> Vec<Click> {
+    let clicks: Vec<Click> = []
+    for sample in track.samples {
+        if sample.kind == SampleKind.Down { clicks.push(Click { at: sample.at, x: sample.x, y: sample.y }) }
+    }
+    clicks
+}
+
+/// A critically damped spring: the fastest approach to a target that does not oscillate.
+@derive(Copy)
+struct Spring {
+    value: f64
+    velocity: f64
+}
+
+fn Spring.at_rest(value: f64) -> Spring { Spring { value, velocity: 0.0 } }
+
+/// The exact solution over one frame with the target held still, so it is stable at any rate.
+fn Spring.step(mut spring: Spring, target: f64, rate: f64) {
+    let away = spring.value - target
+    let pull = (spring.velocity + rate * away) * FRAME_SECONDS
+    let decay = std.f64.exp(0.0 - rate * FRAME_SECONDS)
+    spring.value = target + (away + pull) * decay
+    spring.velocity = (spring.velocity - rate * pull) * decay
+}
+
+/// Where the pointer was at `at`; `index` is the last sample not after it, and only advances.
+priv fn PointerTrack.raw_position(track: PointerTrack, at: f64, mut index: u64) -> (f64, f64) {
+    while index + 1 < track.samples.len() && track.samples[index + 1].at <= at { index = index + 1 }
+    let here = track.samples[index]
+    if at <= here.at || index + 1 == track.samples.len() { return (here.x, here.y) }
+    let next = track.samples[index + 1]
+    let gap = next.at - here.at
+    if gap >= LONGEST_MOVE_GAP { return (here.x, here.y) }
+    let along = (at - here.at) / gap
+    (std.f64.lerp(here.x, next.x, along), std.f64.lerp(here.y, next.y, along))
+}
+
+/// How strongly a click `away` seconds from now holds the cursor, when the click on its other
+/// side is `gap` seconds from it: its pull must be gone by then.
+priv fn click_pull(away: f64, gap: f64) -> f64 {
+    let end = std.f64.clamp(gap - CLICK_HOLD, CLICK_HOLD + 0.001, CLICK_HOLD + CLICK_BLEND)
+    1.0 - std.f64.smoothstep(CLICK_HOLD, end, away)
+}
+
+/// `next` is the index of the first click after `at`.
+priv fn towards_clicks(clicks: Vec<Click>, next: u64, at: f64, x: f64, y: f64) -> (f64, f64) {
+    let before = 0.0
+    let after = 0.0
+    if next > 0 {
+        let gap = if next < clicks.len() { clicks[next].at - clicks[next - 1].at } else { std.f64.INFINITY }
+        before = click_pull(at - clicks[next - 1].at, gap)
+    }
+    if next < clicks.len() {
+        let gap = if next > 0 { clicks[next].at - clicks[next - 1].at } else { std.f64.INFINITY }
+        after = click_pull(clicks[next].at - at, gap)
+    }
+    let share = std.f64.max(1.0, before + after)
+    let pulled_x = x
+    let pulled_y = y
+    if before > 0.0 {
+        pulled_x += (clicks[next - 1].x - x) * before / share
+        pulled_y += (clicks[next - 1].y - y) * before / share
+    }
+    if after > 0.0 {
+        pulled_x += (clicks[next].x - x) * after / share
+        pulled_y += (clicks[next].y - y) * after / share
+    }
+    (pulled_x, pulled_y)
+}
+
+/// One pose per output frame of a recording `duration` seconds long.
+pub fn PointerTrack.poses(track: PointerTrack, duration: f64) -> Vec<PointerPose> {
+    let count = std.f64.ceil(duration * FRAMES_PER_SECOND.to_f64()).to_u64()
+    let poses: Vec<PointerPose> = Vec.with_capacity(count)
+    if track.samples.is_empty() {
+        for _ in 0..count { poses.push(PointerPose { x: 0.0, y: 0.0, shape: .Hidden, press: 0.0 }) }
+        return poses
+    }
+    // The spring trails a moving target by 2 / rate, and holding the target for a frame adds
+    // half a frame: aiming that far ahead cancels both.
+    let lead = 2.0 / CURSOR_RATE - FRAME_SECONDS / 2.0
+    let clicks = track.clicks()
+    let next_click: u64 = 0
+    let ahead: u64 = 0
+    let now: u64 = 0
+    let held = false
+    let level = 0.0
+    let (first_x, first_y) = track.raw_position(0.0, mut ahead)
+    let x = Spring.at_rest(first_x)
+    let y = Spring.at_rest(first_y)
+    for frame in 0..count {
+        let at = frame.to_f64() / FRAMES_PER_SECOND.to_f64()
+        if frame > 0 {
+            let (target_x, target_y) = track.raw_position(at + lead, mut ahead)
+            x.step(target_x, CURSOR_RATE)
+            y.step(target_y, CURSOR_RATE)
+        }
+        // A tap shorter than a frame still shows.
+        let tapped = false
+        while now < track.samples.len() && track.samples[now].at <= at {
+            let kind = track.samples[now].kind
+            if kind == SampleKind.Down {
+                held = true
+                tapped = true
+            } else if kind == SampleKind.Up {
+                held = false
+            }
+            now = now + 1
+        }
+        let change = if held || tapped { FRAME_SECONDS / PRESS_IN } else { 0.0 - FRAME_SECONDS / PRESS_OUT }
+        level = std.f64.clamp(level + change, 0.0, 1.0)
+        while next_click < clicks.len() && clicks[next_click].at <= at { next_click = next_click + 1 }
+        let (shown_x, shown_y) = towards_clicks(clicks, next_click, at, x.value, y.value)
+        let latest = if now > 0 { now - 1 } else { 0 }
+        poses.push(PointerPose {
+            x: shown_x,
+            y: shown_y,
+            shape: track.samples[latest].shape,
+            press: std.f64.smoothstep(0.0, 1.0, level),
+        })
+    }
+    poses
+}
