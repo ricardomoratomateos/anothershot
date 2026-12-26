@@ -1,0 +1,48 @@
+namespace bloodshot.domain
+
+/// A line as a person reads it. Text recognition sometimes returns a Cyrillic or Greek letter for
+/// a Latin one of the same shape, which would hide a key from the detection rules.
+struct PlainLine {
+    text: str
+    /// Where each byte of `text` starts in the original line, and the end of the line.
+    origin: Vec<u64>
+}
+
+fn PlainLine.of(line: str) -> PlainLine {
+    let bytes: Vec<u8> = []
+    let origin: Vec<u64> = []
+    let i: u64 = 0
+    while i < line.len() {
+        let first = line.byte(i)
+        // Every letter that has a Latin twin takes two bytes.
+        if first >= 0xC0 && first < 0xE0 && i + 1 < line.len() {
+            if latin_twin(first, line.byte(i + 1)) is .Some(letter) {
+                bytes.push(letter)
+                origin.push(i)
+                i += 2
+                continue
+            }
+        }
+        bytes.push(first)
+        origin.push(i)
+        i += 1
+    }
+    origin.push(line.len())
+    PlainLine { text: std.text.from_utf8_lossy(bytes), origin }
+}
+
+fn PlainLine.in_original(line: PlainLine, span: TextSpan) -> TextSpan {
+    TextSpan { start: line.origin[span.start], end: line.origin[span.end] }
+}
+
+/// Each foreign letter followed by its Latin twin: two bytes and one.
+priv const TWINS: str = "АAВBЕEКKМMНHОOРPСCТTУYХXЅSІIЈJаaеeкkоoрpсcуyхxѕsіiјjгrһhЗ3ΑAΒBΕEΖZΗHΙIΚKΜMΝNΟOΡPΤTΥYΧXαaιiκkνvοoρpυuχx"
+
+priv fn latin_twin(first: u8, second: u8) -> Option<u8> {
+    let i: u64 = 0
+    while i < TWINS.len() {
+        if TWINS.byte(i) == first && TWINS.byte(i + 1) == second { return .Some(TWINS.byte(i + 2)) }
+        i += 3
+    }
+    .None
+}
