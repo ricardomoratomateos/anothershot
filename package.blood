@@ -1,6 +1,6 @@
 Package {
     name: "bloodshot"
-    version: "0.1.0"
+    version: "0.1.1"
     entry: "bloodshot.main"
     // No .Net, on purpose: captures never leave the device.
     caps: [.Fs, .Env, .Stdio, .Clock]
