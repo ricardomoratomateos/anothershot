@@ -1,0 +1,58 @@
+namespace bloodshot.infrastructure
+
+@derive(Copy, Eq)
+pub enum CaptureMode { Area, Window, Screen }
+
+@derive(Copy, Eq)
+pub enum AppEvent {
+    Capture(CaptureMode),
+    Quit,
+}
+
+/// `bs_next_event` codes. `.None` for one this build does not know.
+pub fn AppEvent.of(code: i32) -> Option<AppEvent> {
+    match code {
+        1 => .Some(.Capture(.Area)),
+        2 => .Some(.Quit),
+        3 => .Some(.Capture(.Window)),
+        4 => .Some(.Capture(.Screen)),
+        _ => .None,
+    }
+}
+
+@derive(Copy)
+pub struct CaptureFailed {}
+
+/// Asks the user for a target when the mode needs one and returns its pixels, or `.None` when
+/// they cancel.
+pub fn capture(mode: CaptureMode) -> Option<bloodshot.domain.Frame> needs { MacSys } fails { CaptureFailed, bloodshot.domain.BadFrame } {
+    let handle: u64 = 0
+    match mode {
+        .Area => {
+            let area = BsRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+            if MacSys.select_region(mut area) != 1 { return .None }
+            handle = MacSys.capture_region(area)
+        }
+        .Window => {
+            let window_id: u32 = 0
+            if MacSys.select_window(mut window_id) != 1 { return .None }
+            handle = MacSys.capture_window(window_id)
+        }
+        .Screen => {
+            handle = MacSys.capture_screen()
+        }
+    }
+    if handle == 0 { fail CaptureFailed {} }
+    defer MacSys.image_free(handle)
+    .Some(frame_of(handle)?)
+}
+
+priv fn frame_of(handle: u64) -> bloodshot.domain.Frame needs { MacSys } fails { CaptureFailed, bloodshot.domain.BadFrame } {
+    let width = MacSys.image_width(handle)
+    let height = MacSys.image_height(handle)
+    let pixels: Vec<u8> = Vec.filled(width.to_u64() * height.to_u64() * 4, 0)
+    if MacSys.image_copy_rgba(handle, mut pixels) != pixels.len() {
+        fail CaptureFailed {}
+    }
+    bloodshot.domain.Frame.of(width, height, move pixels)?
+}

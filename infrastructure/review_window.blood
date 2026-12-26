@@ -1,0 +1,57 @@
+namespace bloodshot.infrastructure
+
+/// The backdrops on offer and the one in use, remembered between captures. -1 is no backdrop.
+pub struct BackdropShelf {
+    pub presets: Vec<bloodshot.domain.Backdrop>
+    pub chosen: i32
+}
+
+pub fn BackdropShelf.new() -> BackdropShelf {
+    BackdropShelf { presets: bloodshot.domain.Backdrop.presets(), chosen: 0 }
+}
+
+/// Swaps in the current desktop picture. `false` when there is none: the list stays as it was.
+pub fn BackdropShelf.refresh_wallpaper(mut shelf: BackdropShelf) -> bool needs { MacSys } {
+    let handle = MacSys.capture_wallpaper(bloodshot.domain.BACKDROP_WIDTH, bloodshot.domain.BACKDROP_HEIGHT)
+    if handle == 0 { return false }
+    defer MacSys.image_free(handle)
+    try {
+        let wallpaper = bloodshot.domain.Backdrop.blurred("wallpaper", frame_of(handle)?)?
+        let all: Vec<bloodshot.domain.Backdrop> = [move wallpaper]
+        for backdrop in shelf.presets {
+            if backdrop.name != "wallpaper" { all.push(backdrop.clone()) }
+        }
+        shelf.presets = move all
+        true
+    } catch {
+        CaptureFailed { .. } => false,
+        bloodshot.domain.BadFrame { .. } => false,
+    }
+}
+
+/// The frame as it will be copied or saved.
+pub fn BackdropShelf.finish(shelf: BackdropShelf, move frame: bloodshot.domain.Frame) -> bloodshot.domain.Frame {
+    if shelf.chosen < 0 { return frame }
+    frame.on_backdrop(shelf.presets[shelf.chosen.to_u64()])
+}
+
+/// Shows the redacted frame, sliding each pane over the original. Returns a `BS_PREVIEW_*`.
+pub fn preview(before: Vec<u8>, frame: bloodshot.domain.Frame, redactions: Vec<bloodshot.application.Redaction>, mut shelf: BackdropShelf) -> i32 needs { MacSys } {
+    let marks: Vec<BsRect> = []
+    for redaction in redactions {
+        let rect = redaction.rect
+        let left = rect.left.to_u64().to_f64()
+        let top = rect.top.to_u64().to_f64()
+        marks.push(BsRect { x: left, y: top, w: rect.right.to_u64().to_f64() - left, h: rect.bottom.to_u64().to_f64() - top })
+    }
+    let strip = std.bytes.Bytes.new()
+    for backdrop in shelf.presets { strip.push_bytes(backdrop.pixels) }
+    let layout = BsBackdrops {
+        width: bloodshot.domain.BACKDROP_WIDTH,
+        height: bloodshot.domain.BACKDROP_HEIGHT,
+        count: shelf.presets.len().to_u32(),
+        margin: frame.card_margin(),
+        radius: frame.card_radius(),
+    }
+    MacSys.preview(before, frame.pixels, frame.width, frame.height, marks, strip.view_of(), layout, mut shelf.chosen)
+}

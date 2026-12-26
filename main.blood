@@ -1,0 +1,130 @@
+namespace bloodshot
+
+struct OutputFailed { step: str }
+
+/// `bloodshot` runs the menu bar app; `bloodshot redact IN.png OUT.png [BACKDROP]` redacts
+/// one file and can place it on a built-in backdrop.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+    let args = std.os.args()
+    provide { bloodshot.infrastructure.MacSys, bloodshot.application.TextRecognizer.Vision } {
+        if args.len() == 0 {
+            run_app()
+        } else if args.len() == 3 && args[0] == "redact" {
+            redact_file(args[1], args[2], "")
+        } else if args.len() == 4 && args[0] == "redact" {
+            redact_file(args[1], args[2], args[3])
+        } else {
+            std.sys.Stdio.eprintln("usage: bloodshot [redact IN.png OUT.png [dusk|lagoon|iris|graphite]]")
+            2
+        }
+    }
+}
+
+fn redact_file(input: str, output: str, backdrop_name: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, bloodshot.application.TextRecognizer } {
+    try {
+        let bytes = std.sys.Fs.read(input)?
+        let frame = bloodshot.infrastructure.decode_frame(bytes)?
+        let redactions = bloodshot.application.redact_capture(mut frame)?
+        for backdrop in bloodshot.domain.Backdrop.presets() {
+            if backdrop.name == backdrop_name { frame = frame.on_backdrop(backdrop) }
+        }
+        std.sys.Fs.write(output, bloodshot.infrastructure.encode_png(frame)?)?
+        std.sys.Stdio.write_out(summary(redactions))?
+        0
+    } catch {
+        std.sys.IoError { path, kind } => report("cannot access $path: $kind"),
+        image.Error.Malformed | image.Error.Unsupported => report("cannot process the image"),
+        image.Error.PixelLimit { .. } => report("the image is too large"),
+        bloodshot.domain.BadFrame { .. } => report("the image is empty or inconsistent"),
+        bloodshot.application.RecognitionFailed { .. } => report("text recognition failed; no output written"),
+        regex.Refused { why, .. } => report("invalid detection pattern: $why"),
+    }
+}
+
+fn report(message: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("bloodshot: $message")
+    1
+}
+
+/// Counts per kind. The secrets themselves are never printed.
+fn summary(redactions: Vec<bloodshot.application.Redaction>) -> str {
+    let text = "hidden: ${redactions.len()}\n"
+    let counts: Map<str, u64> = Map.new()
+    for redaction in redactions {
+        let label = redaction.kind.label()
+        let seen = counts.lookup(label) ?? 0
+        counts.insert(move label, seen + 1)
+    }
+    for label in counts.keys_view() {
+        let count = counts.lookup(label) ?? 0
+        text.push("  $label: $count\n")
+    }
+    text
+}
+
+fn run_app() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, bloodshot.infrastructure.MacSys, bloodshot.application.TextRecognizer } {
+    if bloodshot.infrastructure.MacSys.app_init() != 1 {
+        std.sys.Stdio.eprintln("bloodshot: a hotkey is taken by another app; use the menu bar item instead")
+    }
+    if bloodshot.infrastructure.MacSys.screen_access_granted() == 0 {
+        let _ = bloodshot.infrastructure.MacSys.screen_access_request()
+        std.sys.Stdio.eprintln("bloodshot needs Screen Recording permission to capture. Allow it in System Settings > Privacy & Security > Screen Recording, then restart bloodshot.")
+    }
+    let shelf = bloodshot.infrastructure.BackdropShelf.new()
+    loop {
+        let code = bloodshot.infrastructure.MacSys.next_event()
+        if bloodshot.infrastructure.AppEvent.of(code) is .Some(event) {
+            match event {
+                .Quit => { break }
+                .Capture(mode) => { capture_and_review(mode, mut shelf) }
+            }
+        }
+    }
+    0
+}
+
+/// One failed capture is reported and the app keeps running.
+fn capture_and_review(mode: bloodshot.infrastructure.CaptureMode, mut shelf: bloodshot.infrastructure.BackdropShelf) needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, bloodshot.infrastructure.MacSys, bloodshot.application.TextRecognizer } {
+    try {
+        if bloodshot.infrastructure.capture(mode)? is .Some(frame) {
+            // The built-in backdrops still work without the desktop picture.
+            let _ = shelf.refresh_wallpaper()
+            review(move frame, mut shelf)?
+        }
+    } catch {
+        bloodshot.infrastructure.CaptureFailed { .. } => { let _ = report("screen capture failed") },
+        OutputFailed { step } => { let _ = report("$step failed") },
+        std.sys.IoError { path, kind } => { let _ = report("cannot write $path: $kind") },
+        image.Error.Malformed | image.Error.Unsupported => { let _ = report("cannot encode the PNG") },
+        image.Error.PixelLimit { .. } => { let _ = report("the capture is too large") },
+        bloodshot.domain.BadFrame { .. } => { let _ = report("the capture is empty or inconsistent") },
+        bloodshot.application.RecognitionFailed { .. } => { let _ = report("text recognition failed; the capture was discarded") },
+        regex.Refused { why, .. } => { let _ = report("invalid detection pattern: $why") },
+    }
+}
+
+/// The path every capture mode shares: redact, preview, then copy or save.
+fn review(move frame: bloodshot.domain.Frame, mut shelf: bloodshot.infrastructure.BackdropShelf) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, bloodshot.infrastructure.MacSys, bloodshot.application.TextRecognizer } fails { OutputFailed, std.sys.IoError, image.Error, bloodshot.application.RecognitionFailed, regex.Refused } {
+    // Kept only while the review is open, to animate the glass over the original.
+    let before = frame.pixels.clone()
+    let redactions = bloodshot.application.redact_capture(mut frame)?
+    let decision = bloodshot.infrastructure.preview(before, frame, redactions, mut shelf)
+    if decision == bloodshot.infrastructure.BS_PREVIEW_COPY {
+        let png = bloodshot.infrastructure.encode_png(shelf.finish(move frame))?
+        if bloodshot.infrastructure.MacSys.clipboard_write_png(png) != 1 {
+            fail OutputFailed { step: "copying to the clipboard" }
+        }
+    } else if decision == bloodshot.infrastructure.BS_PREVIEW_SAVE {
+        let path = screenshot_path()?
+        std.sys.Fs.write(path, bloodshot.infrastructure.encode_png(shelf.finish(move frame))?)?
+    }
+}
+
+/// `~/Desktop/Bloodshot-<local time>.png`.
+fn screenshot_path() -> str needs { std.sys.Env, std.sys.Clock } fails { OutputFailed, std.sys.IoError } {
+    let .Some(home) = std.sys.Env.var("HOME") else { fail OutputFailed { step: "finding the home folder" } }
+    let now = std.sys.Clock.wall()
+    let local = std.time.at_offset(now, std.sys.Clock.zone_offset(now)?)
+    let stamp = std.time.format_civil(local, "%Y-%m-%d-%H%M%S")
+    "$home/Desktop/Bloodshot-$stamp.png"
+}

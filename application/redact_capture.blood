@@ -1,0 +1,31 @@
+namespace bloodshot.application
+
+/// One secret that was covered, and where.
+@derive(Copy)
+pub struct Redaction {
+    pub kind: bloodshot.domain.SecretKind
+    pub rect: bloodshot.domain.PixelRect
+}
+
+/// Covers every secret found in `frame` and returns what was covered. When it fails, the
+/// frame must not be shown as clean.
+pub fn redact_capture(mut frame: bloodshot.domain.Frame) -> Vec<Redaction> needs { TextRecognizer } fails { RecognitionFailed, regex.Refused } {
+    let detector = bloodshot.domain.SecretDetector.new()?
+    let recognition = TextRecognizer.recognize(frame.pixels, frame.width, frame.height)?
+    defer TextRecognizer.release(recognition)
+
+    let redactions: Vec<Redaction> = []
+    for line in 0..TextRecognizer.line_count(recognition) {
+        let text = TextRecognizer.line_text(recognition, line)?
+        for finding in detector.scan(text) {
+            let box = TextRecognizer.locate(recognition, line, finding.span)?
+            // A secret that cannot be placed on the image cannot be hidden.
+            let .Some(rect) = bloodshot.domain.PixelRect.covering(box, frame.width, frame.height) else {
+                fail RecognitionFailed {}
+            }
+            frame.cover(rect)
+            redactions.push(Redaction { kind: finding.kind, rect })
+        }
+    }
+    redactions
+}

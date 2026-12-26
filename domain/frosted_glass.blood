@@ -1,0 +1,141 @@
+namespace bloodshot.domain
+
+/// How far the glass reaches past the covered rectangle, in pixels.
+priv const GLASS_BLEED: f64 = 4.0
+/// Largest corner radius whose rounded corner still stays outside the covered rectangle.
+priv const MAX_CORNER_RADIUS: f64 = 13.0
+
+@derive(Copy)
+struct Tint {
+    r: f64
+    g: f64
+    b: f64
+}
+
+priv fn Tint.luminance(tint: Tint) -> f64 { 0.2126 * tint.r + 0.7152 * tint.g + 0.0722 * tint.b }
+
+priv fn Tint.towards(tint: Tint, target: f64, amount: f64) -> Tint {
+    Tint {
+        r: std.f64.lerp(tint.r, target, amount),
+        g: std.f64.lerp(tint.g, target, amount),
+        b: std.f64.lerp(tint.b, target, amount),
+    }
+}
+
+/// Covers `rect` with a pane that looks like frosted glass over blurred text. It only looks
+/// translucent: the colour comes from pixels around the pane and the blurred "text" is made up,
+/// so nothing that was under it can be recovered from the result.
+pub fn Frame.cover(mut frame: Frame, rect: PixelRect) {
+    let around = tint_around(frame, rect)
+    let is_dark = around.luminance() < 128.0
+    let light = if is_dark { 255.0 } else { 0.0 }
+    let base = around.towards(light, if is_dark { 0.10 } else { 0.06 })
+
+    let left = rect.left.to_u64().to_f64() - GLASS_BLEED
+    let top = rect.top.to_u64().to_f64() - GLASS_BLEED
+    let right = rect.right.to_u64().to_f64() + GLASS_BLEED
+    let bottom = rect.bottom.to_u64().to_f64() + GLASS_BLEED
+    let height = bottom - top
+    // Position only, so that neighbouring panes do not repeat the same pattern.
+    let seed = rect.top.to_u64() * 31 + rect.left.to_u64() * 7
+    let radius = std.f64.min(height * 0.34, MAX_CORNER_RADIUS)
+
+    for y in start_of(top)..end_of(bottom, frame.height) {
+        for x in start_of(left)..end_of(right, frame.width) {
+            let px = x.to_f64() + 0.5
+            let py = y.to_f64() + 0.5
+            let inside = 0.0 - rounded_distance(px, py, left, top, right, bottom, radius)
+            let is_secret = x >= rect.left.to_u64() && x < rect.right.to_u64()
+                && y >= rect.top.to_u64() && y < rect.bottom.to_u64()
+            let coverage = if is_secret { 1.0 } else { std.f64.clamp(inside + 0.5, 0.0, 1.0) }
+            if coverage > 0.0 {
+                let down = (py - top) / height
+                let ghost = ghost_text(px - left, right - px, down, height, seed) * (if is_dark { 0.34 } else { 0.26 })
+                let sheen = (1.0 - down) * (if is_dark { 0.05 } else { 0.0 })
+                // The rim catches light at the top edge and fades towards the bottom.
+                let rim = (1.0 - std.f64.smoothstep(0.8, 2.6, inside)) * std.f64.lerp(0.34, 0.08, down)
+                let color = base.towards(light, ghost + sheen).towards(255.0, rim)
+                frame.blend((y * frame.width.to_u64() + x) * 4, color, coverage)
+            }
+        }
+    }
+}
+
+priv fn start_of(edge: f64) -> u64 { if edge > 0.0 { edge.to_u64() } else { 0 } }
+
+priv fn end_of(edge: f64, limit: u32) -> u64 { std.num.min(edge.to_u64() + 1, limit.to_u64()) }
+
+/// Signed distance to a rounded rectangle: negative inside.
+priv fn rounded_distance(x: f64, y: f64, left: f64, top: f64, right: f64, bottom: f64, radius: f64) -> f64 {
+    let qx = (x - (left + right) / 2.0).abs() - (right - left) / 2.0 + radius
+    let qy = (y - (top + bottom) / 2.0).abs() - (bottom - top) / 2.0 + radius
+    let ox = std.f64.max(qx, 0.0)
+    let oy = std.f64.max(qy, 0.0)
+    (ox * ox + oy * oy).sqrt() + std.f64.min(std.f64.max(qx, qy), 0.0) - radius
+}
+
+/// Invented blurred words, 0 to 1. Depends only on the pane's position and size.
+priv fn ghost_text(from_left: f64, from_right: f64, down: f64, height: f64, seed: u64) -> f64 {
+    let ends = std.f64.smoothstep(height * 0.12, height * 0.62, std.f64.min(from_left, from_right))
+    let words = smooth_noise(from_left / (height * 1.1), seed)
+    let glyphs = smooth_noise(from_left / (height * 0.42), seed + 57)
+    let drift = (smooth_noise(from_left / (height * 0.6), seed + 113) - 0.5) * 0.10
+    let off_center = (down - 0.5 - drift).abs()
+    let band = 1.0 - std.f64.smoothstep(0.0, 0.40, off_center)
+    ends * band * (0.30 + 0.40 * words + 0.30 * glyphs)
+}
+
+priv fn smooth_noise(at: f64, seed: u64) -> f64 {
+    let cell = at.to_u64()
+    let t = std.f64.smoothstep(0.0, 1.0, at - cell.to_f64())
+    std.f64.lerp(cell_value(cell + seed), cell_value(cell + seed + 1), t)
+}
+
+priv fn cell_value(cell: u64) -> f64 {
+    let n = cell % 10007
+    ((n * n * 31 + n * 73 + 41) % 1009).to_f64() / 1008.0
+}
+
+/// Average colour of a thin frame just outside the pane.
+priv fn tint_around(frame: Frame, rect: PixelRect) -> Tint {
+    let gap: u64 = 8
+    let width = frame.width.to_u64()
+    let height = frame.height.to_u64()
+    let left = rect.left.to_u64()
+    let top = rect.top.to_u64()
+    let right = rect.right.to_u64()
+    let bottom = rect.bottom.to_u64()
+    let sum = Tint { r: 0.0, g: 0.0, b: 0.0 }
+    let count = 0.0
+    for x in left..right {
+        if top >= gap { frame.sample(x, top - gap, mut sum, mut count) }
+        if bottom + gap < height { frame.sample(x, bottom + gap, mut sum, mut count) }
+    }
+    for y in top..bottom {
+        if left >= gap { frame.sample(left - gap, y, mut sum, mut count) }
+        if right + gap < width { frame.sample(right + gap, y, mut sum, mut count) }
+    }
+    if count == 0.0 { return Tint { r: 60.0, g: 60.0, b: 64.0 } }
+    Tint { r: sum.r / count, g: sum.g / count, b: sum.b / count }
+}
+
+priv fn Frame.sample(frame: Frame, x: u64, y: u64, mut sum: Tint, mut count: f64) {
+    let at = (y * frame.width.to_u64() + x) * 4
+    if frame.pixels[at + 3] == 0 { return }
+    sum.r += frame.pixels[at].to_u64().to_f64()
+    sum.g += frame.pixels[at + 1].to_u64().to_f64()
+    sum.b += frame.pixels[at + 2].to_u64().to_f64()
+    count += 1.0
+}
+
+/// Draws `color` over one straight-alpha pixel. Full coverage discards what was there.
+priv fn Frame.blend(mut frame: Frame, at: u64, color: Tint, coverage: f64) {
+    let below = frame.pixels[at + 3].to_u64().to_f64() / 255.0 * (1.0 - coverage)
+    let alpha = coverage + below
+    frame.pixels[at] = channel((color.r * coverage + frame.pixels[at].to_u64().to_f64() * below) / alpha)
+    frame.pixels[at + 1] = channel((color.g * coverage + frame.pixels[at + 1].to_u64().to_f64() * below) / alpha)
+    frame.pixels[at + 2] = channel((color.b * coverage + frame.pixels[at + 2].to_u64().to_f64() * below) / alpha)
+    frame.pixels[at + 3] = channel(alpha * 255.0)
+}
+
+priv fn channel(value: f64) -> u8 { std.f64.clamp(value + 0.5, 0.0, 255.0).to_u64().to_u8() }

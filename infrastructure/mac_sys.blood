@@ -1,0 +1,47 @@
+/// `native/bloodshot_mac.h`, the contract with the Objective-C shim.
+namespace bloodshot.infrastructure
+
+pub const BS_PREVIEW_DISCARD: i32 = 0
+pub const BS_PREVIEW_COPY: i32 = 1
+pub const BS_PREVIEW_SAVE: i32 = 2
+
+@repr(C) @derive(Copy)
+pub struct BsRect {
+    pub x: f64
+    pub y: f64
+    pub w: f64
+    pub h: f64
+}
+
+@repr(C) @derive(Copy)
+pub struct BsBackdrops {
+    pub width: u32
+    pub height: u32
+    pub count: u32
+    pub margin: u32
+    pub radius: f64
+}
+
+pub extern service MacSys {
+    fn app_init() -> i32 = "bs_app_init"
+    fn next_event() -> i32 = "bs_next_event"
+    fn screen_access_granted() -> i32 = "bs_screen_access_granted"
+    fn screen_access_request() -> i32 = "bs_screen_access_request"
+    fn select_region(mut out: BsRect) -> i32 = "bs_select_region"
+    fn select_window(mut out_window_id: u32) -> i32 = "bs_select_window"
+    fn capture_region(area: BsRect) -> u64 = "bs_capture_region"
+    fn capture_window(window_id: u32) -> u64 = "bs_capture_window"
+    fn capture_screen() -> u64 = "bs_capture_screen"
+    fn capture_wallpaper(width: u32, height: u32) -> u64 = "bs_capture_wallpaper"
+    fn image_width(image: u64) -> u32 = "bs_image_width"
+    fn image_height(image: u64) -> u32 = "bs_image_height"
+    fn image_copy_rgba(image: u64, mut out: [u8]) -> u64 = "bs_image_copy_rgba"
+    fn image_free(image: u64) = "bs_image_free"
+    fn ocr_run(rgba: [u8], width: u32, height: u32) -> u64 = "bs_ocr_run"
+    fn ocr_line_count(ocr: u64) -> u32 = "bs_ocr_line_count"
+    fn ocr_line_copy(ocr: u64, line: u32, mut out: [u8]) -> u64 = "bs_ocr_line_copy"
+    fn ocr_range_rect(ocr: u64, line: u32, start: u64, end: u64, mut out: BsRect) -> i32 = "bs_ocr_range_rect"
+    fn ocr_free(ocr: u64) = "bs_ocr_free"
+    fn preview(before: [u8], after: [u8], width: u32, height: u32, marks: [BsRect], backdrop_rgba: [u8], backdrops: BsBackdrops, mut backdrop: i32) -> i32 = "bs_preview"
+    fn clipboard_write_png(png: [u8]) -> i32 = "bs_clipboard_write_png"
+}

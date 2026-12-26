@@ -1,0 +1,18 @@
+namespace bloodshot.domain
+
+@derive(Copy)
+pub struct BadFrame {}
+
+/// Straight RGBA8 pixels, tightly packed, top-left origin.
+pub struct Frame {
+    pub width: u32
+    pub height: u32
+    pub pixels: Vec<u8>
+}
+
+pub fn Frame.of(width: u32, height: u32, move pixels: Vec<u8>) -> Frame fails { BadFrame } {
+    if width == 0 || height == 0 || pixels.len() != width.to_u64() * height.to_u64() * 4 {
+        fail BadFrame {}
+    }
+    Frame { width, height, pixels }
+}

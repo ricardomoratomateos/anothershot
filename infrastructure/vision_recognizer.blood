@@ -1,0 +1,39 @@
+namespace bloodshot.infrastructure
+
+/// `TextRecognizer` on Apple's Vision, through the shim.
+pub layer bloodshot.application.TextRecognizer.Vision: bloodshot.application.TextRecognizer needs { MacSys } {
+    fn recognize(pixels: [u8], width: u32, height: u32) -> u64 fails { bloodshot.application.RecognitionFailed } {
+        let ocr = MacSys.ocr_run(pixels, width, height)
+        if ocr == 0 { fail bloodshot.application.RecognitionFailed {} }
+        ocr
+    }
+
+    fn line_count(recognition: u64) -> u32 {
+        MacSys.ocr_line_count(recognition)
+    }
+
+    fn line_text(recognition: u64, line: u32) -> str fails { bloodshot.application.RecognitionFailed } {
+        // The first call only measures: the shim copies when the text fits.
+        let none: Vec<u8> = []
+        let length = MacSys.ocr_line_copy(recognition, line, mut none)
+        let bytes: Vec<u8> = Vec.filled(length, 0)
+        if MacSys.ocr_line_copy(recognition, line, mut bytes) != length {
+            fail bloodshot.application.RecognitionFailed {}
+        }
+        try { std.text.from_utf8(bytes)? } catch {
+            std.Malformed { .. } => { fail bloodshot.application.RecognitionFailed {} }
+        }
+    }
+
+    fn locate(recognition: u64, line: u32, span: bloodshot.domain.TextSpan) -> bloodshot.domain.BoundingBox fails { bloodshot.application.RecognitionFailed } {
+        let out = BsRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+        if MacSys.ocr_range_rect(recognition, line, span.start, span.end, mut out) != 1 {
+            fail bloodshot.application.RecognitionFailed {}
+        }
+        bloodshot.domain.BoundingBox { x: out.x, y: out.y, w: out.w, h: out.h }
+    }
+
+    fn release(recognition: u64) {
+        MacSys.ocr_free(recognition)
+    }
+}

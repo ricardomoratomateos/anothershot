@@ -1,0 +1,75 @@
+// Contract between Blood (domain + application) and macOS (this shim).
+// Rules: no business logic here. The shim never decides what is a secret.
+// All calls happen on the main thread. Text is UTF-8. Image pixels are straight RGBA8,
+// tightly packed, top-left origin. Slices are passed as (pointer, size_t).
+#ifndef BLOODSHOT_MAC_H
+#define BLOODSHOT_MAC_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct { double x, y, w, h; } BsRect;
+
+// Events returned by bs_next_event.
+enum { BS_EVENT_CAPTURE = 1, BS_EVENT_QUIT = 2, BS_EVENT_CAPTURE_WINDOW = 3, BS_EVENT_CAPTURE_SCREEN = 4 };
+// Decisions returned by bs_preview.
+enum { BS_PREVIEW_DISCARD = 0, BS_PREVIEW_COPY = 1, BS_PREVIEW_SAVE = 2 };
+
+// Menu bar app (accessory policy), status item with "Capture area", "Capture window",
+// "Capture screen" and "Quit". Global hotkeys: Option+Shift+4 area, Option+Shift+5 window,
+// Option+Shift+3 screen. Returns 1 on success, 0 if any hotkey is taken (the menu still works).
+int32_t bs_app_init(void);
+// Pumps the AppKit run loop until something happens. Blocks without busy-waiting.
+int32_t bs_next_event(void);
+
+// Screen Recording permission. request shows the system prompt.
+int32_t bs_screen_access_granted(void);
+int32_t bs_screen_access_request(void);
+
+// Dimmed crosshair overlay on every display. 1 = selected, 0 = cancelled (Esc or empty drag).
+// out is in global display points, top-left origin (CoreGraphics space).
+int32_t bs_select_region(BsRect *out);
+
+// Highlights the window under the pointer; click picks it. 1 = selected, 0 = cancelled (Esc).
+// Skips the desktop, the Dock, the menu bar and Bloodshot's own windows.
+int32_t bs_select_window(uint32_t *out_window_id);
+
+// Image handles. 0 = failure. Every non-zero handle must be freed once.
+uint64_t bs_capture_region(const BsRect *region);
+// The window alone, even if other windows cover it, without its shadow.
+uint64_t bs_capture_window(uint32_t window_id);
+// The whole display that contains the pointer.
+uint64_t bs_capture_screen(void);
+// The desktop picture of the display that contains the pointer, scaled to width x height.
+uint64_t bs_capture_wallpaper(uint32_t width, uint32_t height);
+uint32_t bs_image_width(uint64_t image);
+uint32_t bs_image_height(uint64_t image);
+// Returns bytes written (w*h*4), or 0 if out is too small.
+uint64_t bs_image_copy_rgba(uint64_t image, uint8_t *out, size_t out_len);
+void bs_image_free(uint64_t image);
+
+// On-device OCR (Vision, accurate, language correction OFF). 0 = failure.
+uint64_t bs_ocr_run(const uint8_t *rgba, size_t len, uint32_t width, uint32_t height);
+uint32_t bs_ocr_line_count(uint64_t ocr);
+// Returns the full UTF-8 byte length; copies only when it fits in out.
+uint64_t bs_ocr_line_copy(uint64_t ocr, uint32_t line, uint8_t *out, size_t out_len);
+// Bounding box, in image pixels, of the UTF-8 byte range [start, end) of a line. 1 = ok.
+int32_t bs_ocr_range_rect(uint64_t ocr, uint32_t line, uint64_t start, uint64_t end, BsRect *out);
+void bs_ocr_free(uint64_t ocr);
+
+// What the review window offers behind the capture: `count` RGBA images of width x height, one
+// after another in `rgba`. margin and radius are capture pixels.
+typedef struct {
+    uint32_t width, height, count, margin;
+    double radius;
+} BsBackdrops;
+
+// Modal review window. `after` slides over `before` at each mark (image pixels) when it opens. Enter/Cmd+C = copy, Cmd+S = save, Esc = discard.
+// Swatches or the arrow keys change *backdrop: an index, or -1 for none.
+int32_t bs_preview(const uint8_t *before, size_t before_len, const uint8_t *after, size_t after_len,
+                   uint32_t width, uint32_t height, const BsRect *marks, size_t mark_count,
+                   const uint8_t *backdrop_rgba, size_t backdrop_len, const BsBackdrops *backdrops, int32_t *backdrop);
+// Replaces the general pasteboard contents with a PNG. 1 = ok.
+int32_t bs_clipboard_write_png(const uint8_t *png, size_t len);
+
+#endif

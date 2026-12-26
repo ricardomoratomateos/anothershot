@@ -1,0 +1,21 @@
+namespace bloodshot.domain
+
+test "the capture sits untouched in the middle of its card" {
+    let frame = Frame.of(100, 80, Vec.filled(100 * 80 * 4, 255))?
+    let presets = Backdrop.presets()
+    let card = frame.on_backdrop(presets[0])
+    let margin = frame.card_margin()
+    assert card.width == 100 + margin * 2
+    assert card.height == 80 + margin * 2
+    let middle = (card.height.to_u64() / 2 * card.width.to_u64() + card.width.to_u64() / 2) * 4
+    assert card.pixels[middle] == 255
+    assert card.pixels[0] != 255
+}
+
+test "blurring keeps a flat picture flat" {
+    let size = BACKDROP_WIDTH.to_u64() * BACKDROP_HEIGHT.to_u64() * 4
+    let backdrop = Backdrop.blurred("wallpaper", Frame.of(BACKDROP_WIDTH, BACKDROP_HEIGHT, Vec.filled(size, 90))?)?
+    assert backdrop.pixels[0] == 90
+    assert backdrop.pixels[size / 2] == 90
+    assert backdrop.pixels[3] == 255
+}

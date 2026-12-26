@@ -1,0 +1,10 @@
+namespace bloodshot.infrastructure
+
+pub fn decode_frame(bytes: [u8]) -> bloodshot.domain.Frame fails { image.Error, bloodshot.domain.BadFrame } {
+    let decoded = image.decode(bytes, image.Caps {})?
+    bloodshot.domain.Frame.of(decoded.w, decoded.h, decoded.pixels.clone())?
+}
+
+pub fn encode_png(frame: bloodshot.domain.Frame) -> Vec<u8> fails { image.Error } {
+    image.png_encode(image.Image { w: frame.width, h: frame.height, pixels: frame.pixels.clone() })?
+}

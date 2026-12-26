@@ -1,0 +1,48 @@
+namespace bloodshot.domain
+
+/// Pixels added around recognised text so that no glyph edge stays visible.
+pub const REDACTION_PADDING: u32 = 4
+
+/// Where text recognition saw some characters, in image pixels.
+@derive(Copy)
+pub struct BoundingBox {
+    pub x: f64
+    pub y: f64
+    pub w: f64
+    pub h: f64
+}
+
+/// Half-open pixel rectangle inside an image.
+@derive(Copy, Eq, Show)
+pub struct PixelRect {
+    pub left: u32
+    pub top: u32
+    pub right: u32
+    pub bottom: u32
+}
+
+priv fn round_down(value: f64, limit: u32) -> u32 {
+    if !(value > 0.0) { return 0 }
+    if value >= limit.to_u64().to_f64() { return limit }
+    value.to_u64().to_u32()
+}
+
+priv fn round_up(value: f64, limit: u32) -> u32 {
+    let down = round_down(value, limit)
+    if down < limit && value > down.to_u64().to_f64() { down + 1 } else { down }
+}
+
+/// The padded box, rounded outwards and clamped to the image. `.None` when nothing of it is
+/// inside the image.
+pub fn PixelRect.covering(box: BoundingBox, width: u32, height: u32) -> Option<PixelRect> {
+    if !(box.w > 0.0 && box.h > 0.0) { return .None }
+    let padding = REDACTION_PADDING.to_u64().to_f64()
+    let rect = PixelRect {
+        left: round_down(box.x - padding, width),
+        top: round_down(box.y - padding, height),
+        right: round_up(box.x + box.w + padding, width),
+        bottom: round_up(box.y + box.h + padding, height),
+    }
+    if rect.right <= rect.left || rect.bottom <= rect.top { return .None }
+    .Some(rect)
+}

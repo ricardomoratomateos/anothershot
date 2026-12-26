@@ -1,0 +1,199 @@
+namespace bloodshot.domain
+
+/// Backdrops are smooth, so a small image scaled up is enough, and it is fast.
+pub const BACKDROP_WIDTH: u32 = 320
+pub const BACKDROP_HEIGHT: u32 = 200
+
+priv const BLUR_RADIUS: u64 = 12
+priv const CARD_RADIUS: f64 = 20.0
+
+/// A small opaque RGBA8 image, `BACKDROP_WIDTH` x `BACKDROP_HEIGHT`.
+pub struct Backdrop {
+    pub name: str
+    pub pixels: Vec<u8>
+}
+
+@derive(Copy)
+struct ColorPoint {
+    x: f64
+    y: f64
+    color: Tint
+}
+
+priv fn point(x: f64, y: f64, r: f64, g: f64, b: f64) -> ColorPoint {
+    ColorPoint { x, y, color: Tint { r, g, b } }
+}
+
+/// The built-in backdrops, in the order they are offered.
+pub fn Backdrop.presets() -> Vec<Backdrop> {
+    let all: Vec<Backdrop> = []
+    all.push(mesh("dusk", [
+        point(0.05, 0.05, 45.0, 22.0, 92.0), point(0.95, 0.15, 134.0, 52.0, 160.0),
+        point(0.85, 0.95, 255.0, 170.0, 104.0), point(0.20, 0.90, 238.0, 84.0, 124.0),
+    ]))
+    all.push(mesh("lagoon", [
+        point(0.10, 0.95, 8.0, 52.0, 84.0), point(0.05, 0.10, 16.0, 124.0, 142.0),
+        point(0.90, 0.10, 190.0, 236.0, 196.0), point(0.90, 0.85, 52.0, 168.0, 176.0),
+    ]))
+    all.push(mesh("iris", [
+        point(0.05, 0.10, 52.0, 68.0, 214.0), point(0.95, 0.05, 142.0, 168.0, 255.0),
+        point(0.90, 0.95, 240.0, 184.0, 246.0), point(0.10, 0.95, 86.0, 58.0, 190.0),
+    ]))
+    all.push(mesh("graphite", [
+        point(0.05, 0.05, 112.0, 118.0, 132.0), point(0.95, 0.20, 72.0, 76.0, 88.0),
+        point(0.80, 0.95, 32.0, 34.0, 40.0), point(0.10, 0.90, 54.0, 57.0, 66.0),
+    ]))
+    all
+}
+
+/// Every pixel is the average of the points, the nearest ones weighing more.
+priv fn mesh(name: str, points: [ColorPoint]) -> Backdrop {
+    let width = BACKDROP_WIDTH.to_u64()
+    let height = BACKDROP_HEIGHT.to_u64()
+    let pixels: Vec<u8> = Vec.filled(width * height * 4, 255)
+    for y in 0..height {
+        for x in 0..width {
+            let sum = Tint { r: 0.0, g: 0.0, b: 0.0 }
+            let total = 0.0
+            for i in 0..points.len() {
+                let dx = x.to_f64() / width.to_f64() - points[i].x
+                let dy = y.to_f64() / height.to_f64() - points[i].y
+                let near = 1.0 / (dx * dx + dy * dy + 0.09)
+                let weight = near * near
+                sum.r += points[i].color.r * weight
+                sum.g += points[i].color.g * weight
+                sum.b += points[i].color.b * weight
+                total += weight
+            }
+            let at = (y * width + x) * 4
+            pixels[at] = channel(sum.r / total)
+            pixels[at + 1] = channel(sum.g / total)
+            pixels[at + 2] = channel(sum.b / total)
+        }
+    }
+    Backdrop { name: name.clone(), pixels }
+}
+
+/// A heavily blurred picture, such as the desktop wallpaper.
+pub fn Backdrop.blurred(name: str, picture: Frame) -> Backdrop fails { BadFrame } {
+    if picture.width != BACKDROP_WIDTH || picture.height != BACKDROP_HEIGHT { fail BadFrame {} }
+    let width = BACKDROP_WIDTH.to_u64()
+    let height = BACKDROP_HEIGHT.to_u64()
+    let pixels = picture.pixels.clone()
+    // Three box blurs are close to a Gaussian.
+    for _ in 0..3 {
+        pixels = box_blur(pixels, width, height, 4, width * 4)
+        pixels = box_blur(pixels, height, width, width * 4, 4)
+    }
+    for i in 0..width * height { pixels[i * 4 + 3] = 255 }
+    Backdrop { name: name.clone(), pixels }
+}
+
+/// Blurs `lines` runs of `length` pixels; `step` and `line_step` are byte distances.
+priv fn box_blur(pixels: Vec<u8>, length: u64, lines: u64, step: u64, line_step: u64) -> Vec<u8> {
+    let out = pixels.clone()
+    let window = BLUR_RADIUS * 2 + 1
+    for line in 0..lines {
+        for c in 0..3 {
+            let base = line * line_step + c
+            let sum: u64 = pixels[base].to_u64() * (BLUR_RADIUS + 1)
+            for i in 1..BLUR_RADIUS + 1 { sum += pixels[base + i * step].to_u64() }
+            for i in 0..length {
+                out[base + i * step] = (sum / window).to_u8()
+                let entering = std.num.min(i + BLUR_RADIUS + 1, length - 1)
+                let leaving = if i > BLUR_RADIUS { i - BLUR_RADIUS } else { 0 }
+                sum = sum + pixels[base + entering * step].to_u64() - pixels[base + leaving * step].to_u64()
+            }
+        }
+    }
+    out
+}
+
+/// Space around the capture, in pixels.
+pub fn Frame.card_margin(frame: Frame) -> u32 {
+    let longest = std.num.max(frame.width, frame.height).to_u64().to_f64()
+    std.f64.clamp(longest * 0.07, 64.0, 190.0).to_u64().to_u32()
+}
+
+/// Corner radius of the capture on its card, in pixels.
+pub fn Frame.card_radius(frame: Frame) -> f64 {
+    std.f64.min(CARD_RADIUS, std.num.min(frame.width, frame.height).to_u64().to_f64() / 4.0)
+}
+
+/// The capture with rounded corners and a soft shadow, centred on `backdrop`.
+pub fn Frame.on_backdrop(frame: Frame, backdrop: Backdrop) -> Frame {
+    let margin = frame.card_margin().to_u64()
+    let radius = frame.card_radius()
+    let inner_width = frame.width.to_u64()
+    let inner_height = frame.height.to_u64()
+    let width = inner_width + margin * 2
+    let height = inner_height + margin * 2
+    let left = margin.to_f64()
+    let top = margin.to_f64()
+    let right = left + inner_width.to_f64()
+    let bottom = top + inner_height.to_f64()
+    let drop = left * 0.16
+    let blur = left * 0.62
+    let corner = radius.to_u64() + 1
+    let pixels: Vec<u8> = Vec.filled(width * height * 4, 255)
+
+    for y in 0..height {
+        let in_rows = y >= margin && y < margin + inner_height
+        let near_corner_row = in_rows && (y - margin < corner || margin + inner_height - y <= corner)
+        for x in 0..width {
+            let at = (y * width + x) * 4
+            let in_frame = in_rows && x >= margin && x < margin + inner_width
+            let from = if in_frame { ((y - margin) * inner_width + x - margin) * 4 } else { 0 }
+            let is_corner = near_corner_row && in_frame && (x - margin < corner || margin + inner_width - x <= corner)
+            if in_frame && !is_corner && frame.pixels[from + 3] == 255 {
+                pixels[at] = frame.pixels[from]
+                pixels[at + 1] = frame.pixels[from + 1]
+                pixels[at + 2] = frame.pixels[from + 2]
+            } else {
+                let px = x.to_f64() + 0.5
+                let py = y.to_f64() + 0.5
+                let away = rounded_distance(px, py - drop, left, top, right, bottom, radius)
+                let shade = 1.0 - 0.46 * (1.0 - std.f64.smoothstep(0.0 - blur * 0.5, blur, away))
+                let back = backdrop.at(px / width.to_f64(), py / height.to_f64())
+                let over = 0.0
+                if in_frame {
+                    let edge = 0.0 - rounded_distance(px, py, left, top, right, bottom, radius)
+                    over = std.f64.clamp(edge + 0.5, 0.0, 1.0) * frame.pixels[from + 3].to_u64().to_f64() / 255.0
+                }
+                pixels[at] = channel(std.f64.lerp(back.r * shade, frame.pixels[from].to_u64().to_f64(), over))
+                pixels[at + 1] = channel(std.f64.lerp(back.g * shade, frame.pixels[from + 1].to_u64().to_f64(), over))
+                pixels[at + 2] = channel(std.f64.lerp(back.b * shade, frame.pixels[from + 2].to_u64().to_f64(), over))
+            }
+        }
+    }
+    Frame { width: width.to_u32(), height: height.to_u32(), pixels }
+}
+
+/// Bilinear sample; `u` and `v` go from 0 to 1.
+priv fn Backdrop.at(backdrop: Backdrop, u: f64, v: f64) -> Tint {
+    let width = BACKDROP_WIDTH.to_u64()
+    let x = u * (width - 1).to_f64()
+    let y = v * (BACKDROP_HEIGHT.to_u64() - 1).to_f64()
+    let x0 = x.to_u64()
+    let y0 = y.to_u64()
+    let x1 = std.num.min(x0 + 1, width - 1)
+    let y1 = std.num.min(y0 + 1, BACKDROP_HEIGHT.to_u64() - 1)
+    let tx = x - x0.to_f64()
+    let ty = y - y0.to_f64()
+    let above = mix(backdrop.color(x0, y0), backdrop.color(x1, y0), tx)
+    let below = mix(backdrop.color(x0, y1), backdrop.color(x1, y1), tx)
+    mix(above, below, ty)
+}
+
+priv fn Backdrop.color(backdrop: Backdrop, x: u64, y: u64) -> Tint {
+    let at = (y * BACKDROP_WIDTH.to_u64() + x) * 4
+    Tint {
+        r: backdrop.pixels[at].to_u64().to_f64(),
+        g: backdrop.pixels[at + 1].to_u64().to_f64(),
+        b: backdrop.pixels[at + 2].to_u64().to_f64(),
+    }
+}
+
+priv fn mix(a: Tint, b: Tint, t: f64) -> Tint {
+    Tint { r: std.f64.lerp(a.r, b.r, t), g: std.f64.lerp(a.g, b.g, t), b: std.f64.lerp(a.b, b.b, t) }
+}

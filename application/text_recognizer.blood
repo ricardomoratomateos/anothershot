@@ -1,0 +1,13 @@
+namespace bloodshot.application
+
+@derive(Copy)
+pub struct RecognitionFailed {}
+
+/// Port: on-device text recognition. Every `recognize` must be paired with a `release`.
+pub service TextRecognizer {
+    fn recognize(pixels: [u8], width: u32, height: u32) -> u64 fails { RecognitionFailed };
+    fn line_count(recognition: u64) -> u32;
+    fn line_text(recognition: u64, line: u32) -> str fails { RecognitionFailed };
+    fn locate(recognition: u64, line: u32, span: bloodshot.domain.TextSpan) -> bloodshot.domain.BoundingBox fails { RecognitionFailed };
+    fn release(recognition: u64);
+}

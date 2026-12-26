@@ -1,0 +1,47 @@
+namespace bloodshot.domain
+
+test "rounds outwards and adds padding" {
+    let rect = PixelRect.covering(BoundingBox { x: 10.6, y: 20.2, w: 5.1, h: 3.1 }, 100, 100)
+    assert rect == .Some(PixelRect { left: 6, top: 16, right: 20, bottom: 28 })
+}
+
+test "clamps to the image" {
+    let rect = PixelRect.covering(BoundingBox { x: -2.0, y: 1.0, w: 500.0, h: 500.0 }, 40, 30)
+    assert rect == .Some(PixelRect { left: 0, top: 0, right: 40, bottom: 30 })
+}
+
+test "a box outside the image gives no rectangle" {
+    assert PixelRect.covering(BoundingBox { x: 200.0, y: 5.0, w: 10.0, h: 10.0 }, 40, 30) == .None
+}
+
+/// A 60x40 frame filled with `around`, and with `secret` inside `rect`.
+priv fn frame_with_secret(rect: PixelRect, around: u8, secret: u8) -> Frame fails { BadFrame } {
+    let frame = Frame.of(60, 40, Vec.filled(60 * 40 * 4, around))?
+    for y in rect.top.to_u64()..rect.bottom.to_u64() {
+        for x in rect.left.to_u64()..rect.right.to_u64() {
+            for c in 0..4 { frame.pixels[(y * 60 + x) * 4 + c] = secret }
+        }
+    }
+    frame
+}
+
+test "the glass keeps no trace of what it covers" {
+    let rect = PixelRect { left: 15, top: 14, right: 45, bottom: 26 }
+    let one = frame_with_secret(rect, 30, 255)?
+    let other = frame_with_secret(rect, 30, 0)?
+    one.cover(rect)
+    other.cover(rect)
+    for i in 0..one.pixels.len() {
+        assert one.pixels[i] == other.pixels[i]
+    }
+}
+
+test "the glass is opaque and leaves distant pixels alone" {
+    let rect = PixelRect { left: 15, top: 14, right: 45, bottom: 26 }
+    let frame = frame_with_secret(rect, 30, 0)?
+    frame.cover(rect)
+    assert frame.pixels[(14 * 60 + 15) * 4 + 3] == 255
+    assert frame.pixels[(25 * 60 + 44) * 4 + 3] == 255
+    assert frame.pixels[(20 * 60 + 2) * 4] == 30
+    assert frame.pixels[(2 * 60 + 30) * 4] == 30
+}
