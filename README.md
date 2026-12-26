@@ -17,6 +17,12 @@ Blurred text can sometimes be recovered. Bloodshot never blurs your secret: the 
 
 Detection is an aid, not a guarantee. It can miss a key that wraps over two lines, that text recognition misreads, or that has no recognisable prefix or name. **Look at the capture before you share it.**
 
+## Install
+
+1. Download [Bloodshot.dmg](https://github.com/ricardomoratomateos/bloodshot/releases/latest/download/Bloodshot.dmg) (1.4 MB) and drag the app to Applications. It needs an Apple Silicon Mac with macOS 15.2 or newer.
+2. Open it. macOS blocks it, because it is not notarized by Apple yet. Go to System Settings, **Privacy & Security**, and click **Open Anyway**. If you would rather not, [build it yourself](#build-it).
+3. Allow Screen Recording when macOS asks, and open Bloodshot again. It lives in the menu bar.
+
 ## Use it
 
 The numbers are the ones macOS uses, with `⌥` instead of `⌘`.
@@ -56,7 +62,7 @@ You can pause, and `⌥⇧5` stops. The editor opens with the video already edit
 - The camera zooms in on your clicks and follows the pointer. Drag a red block to move or resize a zoom, `Z` adds one and `⌫` removes the selected one.
 - `S` splits the video at the playhead, `⌫` removes the selected part and **Speed** plays it faster or slower.
 - `T` adds a text and `A` an arrow: point at the video where it goes. Drag it to move it, double-click a text to rewrite it, and use its blue block for when it shows.
-- **Subtitles** are written from your voice by macOS, on your Mac. Read them before you share: a secret said aloud is only hidden if it looks like one in writing.
+- **Subtitles** (beta, and only if you recorded with the mic) are written from your voice by macOS, on your Mac. Read them before you share: a secret said aloud is only hidden if it looks like one in writing.
 - **Cut out the silences** removes every pause at once.
 - The camera goes to the next corner each time you press its button, and then away.
 - Pick a backdrop and a format: original, 16:9, 1:1 or 9:16.
@@ -112,7 +118,7 @@ open /Applications/Bloodshot.app
 
 macOS asks for Screen Recording permission the first time. Allow it, then open Bloodshot again. It asks for the microphone, the camera, the shortcuts (Input Monitoring) and the subtitles (Speech Recognition) only when you turn them on. It lives in the menu bar, where you can also turn on **Open at login**.
 
-The app is signed ad hoc, so macOS asks for the permission again after every build. Set `SIGN_IDENTITY` to a certificate of yours to avoid that. There is no notarized download yet.
+The app is signed ad hoc, so macOS asks for the permission again after every build. Set `SIGN_IDENTITY` to a certificate of yours to avoid that.
 
 ## How it is built
 
