@@ -1,5 +1,5 @@
-/// `bloodshot mcp`: lets AI agents see the screen without seeing its secrets.
-namespace bloodshot.infrastructure
+/// `anothershot mcp`: lets AI agents see the screen without seeing its secrets.
+namespace anothershot.infrastructure
 
 /// Agents scale larger images down anyway.
 priv const AGENT_IMAGE_SIDE: u32 = 1568
@@ -74,9 +74,9 @@ priv fn agent_tools() -> Vec<mcp.Tool> fails { mcp.Error } {
 }
 
 /// Serves until the client closes the pipe.
-pub fn serve_agents() needs { std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Fs, MacSys, MacInput, bloodshot.application.TextRecognizer } fails { NoHomeFolder, mcp.Error, mcp.stdio.Error } {
+pub fn serve_agents() needs { std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Fs, MacSys, MacInput, anothershot.application.TextRecognizer } fails { NoHomeFolder, mcp.Error, mcp.stdio.Error } {
     let catalog = mcp.Catalog.new(tools: agent_tools()?)?
-    let session = mcp.Session.new(mcp.Session.Config.new("bloodshot", "0.1.1"), move catalog)?
+    let session = mcp.Session.new(mcp.Session.Config.new("anothershot", "0.2.0"), move catalog)?
     let runner = mcp.stdio.Runner.new()
     let recorder = AgentRecorder.new()?
     // Whatever ends the session, the recording is not lost.
@@ -101,7 +101,7 @@ pub fn serve_agents() needs { std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys
 }
 
 /// For a recording that no agent is waiting for, so the user is told.
-priv fn save_recording(mut recorder: AgentRecorder) needs { MacSys, std.sys.Fs, bloodshot.application.TextRecognizer } {
+priv fn save_recording(mut recorder: AgentRecorder) needs { MacSys, std.sys.Fs, anothershot.application.TextRecognizer } {
     if !recorder.is_running() { return }
     try {
         let _ = recorder.stop()?
@@ -113,7 +113,7 @@ priv fn save_recording(mut recorder: AgentRecorder) needs { MacSys, std.sys.Fs, 
 }
 
 /// Never returns an image whose text could not be checked.
-priv fn answer(call: mcp.Tool.Call, mut recorder: AgentRecorder) -> mcp.Tool.Result needs { std.sys.Fs, std.sys.Clock, MacSys, bloodshot.application.TextRecognizer } {
+priv fn answer(call: mcp.Tool.Call, mut recorder: AgentRecorder) -> mcp.Tool.Result needs { std.sys.Fs, std.sys.Clock, MacSys, anothershot.application.TextRecognizer } {
     try {
         if call.name == "redact_image" {
             let args = call.decode<RedactImageArgs>()?
@@ -138,7 +138,7 @@ priv fn answer(call: mcp.Tool.Call, mut recorder: AgentRecorder) -> mcp.Tool.Res
         }
         if MacSys.screen_access_granted() == 0 {
             let _ = MacSys.screen_access_request()
-            return mcp.Tool.Result.error("Bloodshot needs Screen Recording permission. Ask the user to allow the app that runs this agent in System Settings > Privacy & Security > Screen Recording, then restart it.")
+            return mcp.Tool.Result.error("Anothershot needs Screen Recording permission. Ask the user to allow the app that runs this agent in System Settings > Privacy & Security > Screen Recording, then restart it.")
         }
         if call.name == "list_windows" { return mcp.Tool.Result.structured(open_windows()?)? }
         if call.name == "capture_window" {
@@ -166,24 +166,24 @@ priv fn answer(call: mcp.Tool.Call, mut recorder: AgentRecorder) -> mcp.Tool.Res
         image.Error.PixelLimit { .. } => mcp.Tool.Result.error("The image is too large"),
         RecordingFailed { .. } => mcp.Tool.Result.error("The recording failed. The window may be closed or set aside by Stage Manager."),
         CaptureFailed { .. } => mcp.Tool.Result.error("The capture failed. The window may be closed, minimised or set aside by Stage Manager. Ask the user to bring it to the front, then call list_windows again."),
-        bloodshot.domain.BadFrame { .. } => mcp.Tool.Result.error("The image is empty or inconsistent"),
-        bloodshot.application.RecognitionFailed { .. } => mcp.Tool.Result.error("Text recognition failed, so the image was withheld"),
+        anothershot.domain.BadFrame { .. } => mcp.Tool.Result.error("The image is empty or inconsistent"),
+        anothershot.application.RecognitionFailed { .. } => mcp.Tool.Result.error("Text recognition failed, so the image was withheld"),
         regex.Refused { .. } => mcp.Tool.Result.error("Secret detection failed, so the image was withheld"),
         mcp.Error { message, .. } => mcp.Tool.Result.error(message.clone()),
     }
 }
 
-priv fn frame_from(handle: u64) -> bloodshot.domain.Frame needs { MacSys } fails { CaptureFailed, bloodshot.domain.BadFrame } {
+priv fn frame_from(handle: u64) -> anothershot.domain.Frame needs { MacSys } fails { CaptureFailed, anothershot.domain.BadFrame } {
     if handle == 0 { fail CaptureFailed {} }
     defer MacSys.image_free(handle)
     frame_of(handle)?
 }
 
-priv fn redacted_result(move frame: bloodshot.domain.Frame) -> mcp.Tool.Result needs { bloodshot.application.TextRecognizer } fails { image.Error, bloodshot.application.RecognitionFailed, regex.Refused } {
-    let redactions = bloodshot.application.redact_capture(mut frame)?
+priv fn redacted_result(move frame: anothershot.domain.Frame) -> mcp.Tool.Result needs { anothershot.application.TextRecognizer } fails { image.Error, anothershot.application.RecognitionFailed, regex.Refused } {
+    let redactions = anothershot.application.redact_capture(mut frame)?
     // Scaled only after covering: small text is harder to recognise.
     let png = encode_png_within(frame, AGENT_IMAGE_SIDE)?
-    let note = "${bloodshot.application.summary(redactions)}Detection can miss secrets. If you see one, do not repeat it."
+    let note = "${anothershot.application.summary(redactions)}Detection can miss secrets. If you see one, do not repeat it."
     mcp.Tool.Result {
         content: [
             .Image { data_base64: std.enc.base64_str(png, .Standard), mime_type: "image/png" },
@@ -204,7 +204,7 @@ priv fn open_windows() -> OpenWindows needs { MacSys } fails { CaptureFailed, re
     for row in listing.lines() {
         let fields = row.split("\t")
         if fields.len() == 4 {
-            let detector = bloodshot.domain.SecretDetector.new()?
+            let detector = anothershot.domain.SecretDetector.new()?
             windows.push(OpenWindow {
                 window_id: std.num.parse_u64(fields[0]) ?? 0,
                 on_screen: fields[1] == "1",

@@ -1,5 +1,5 @@
-/// `native/bloodshot_mac.h`, the contract with the Objective-C shim.
-namespace bloodshot.infrastructure
+/// `native/anothershot_mac.h`, the contract with the Objective-C shim.
+namespace anothershot.infrastructure
 
 pub const BS_PREVIEW_DISCARD: i32 = 0
 pub const BS_PREVIEW_COPY: i32 = 1

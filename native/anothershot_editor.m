@@ -6,7 +6,7 @@
 
 #include <stdatomic.h>
 
-#import "bloodshot_shared.h"
+#import "anothershot_shared.h"
 
 static const int32_t BSOutputRate = 60;
 static const int32_t BSTimescale = 6000;
@@ -439,9 +439,9 @@ static CIImage *BSFade(CIImage *image, double alpha) {
 
 - (instancetype)init {
     if ((self = [super init])) {
-        _context = [CIContext contextWithOptions:@{kCIContextCacheIntermediates : @NO, kCIContextName : @"bloodshot"}];
+        _context = [CIContext contextWithOptions:@{kCIContextCacheIntermediates : @NO, kCIContextName : @"anothershot"}];
         _space = CGColorSpaceCreateWithName(kCGColorSpaceITUR_709);
-        _queue = dispatch_queue_create("bloodshot.draw", DISPATCH_QUEUE_CONCURRENT);
+        _queue = dispatch_queue_create("anothershot.draw", DISPATCH_QUEUE_CONCURRENT);
     }
     return self;
 }
@@ -480,7 +480,7 @@ static CIImage *BSFade(CIImage *image, double alpha) {
           CVPixelBufferRef out = [request.renderContext newPixelBuffer];
           if (!screen || !out) {
               if (out) CVPixelBufferRelease(out);
-              [request finishWithError:[NSError errorWithDomain:@"bloodshot" code:1 userInfo:nil]];
+              [request finishWithError:[NSError errorWithDomain:@"anothershot" code:1 userInfo:nil]];
               return;
           }
           CIImage *drawn = [instruction.scene draw:[CIImage imageWithCVPixelBuffer:screen]
@@ -1050,7 +1050,7 @@ BOOL BSEditorIsShown(void) {
             const double late = CMTimeGetSeconds(CMTimeSubtract(found.start, wanted.start)) / clip.speed;
             NSError *error = nil;
             if (![track insertTimeRange:found ofTrack:source atTime:BSTime(at + late) error:&error]) {
-                NSLog(@"bloodshot: editor: %@", error.localizedDescription);
+                NSLog(@"anothershot: editor: %@", error.localizedDescription);
                 return nil;
             }
             if (clip.speed != 1) {
@@ -1622,7 +1622,7 @@ static BSEditorWindow *BSMakeEditorWindow(BSEditor *editor) {
                       defer:YES];
     window.releasedWhenClosed = NO;
     window.delegate = window;
-    window.title = @"Bloodshot";
+    window.title = @"Anothershot";
     window.titleVisibility = NSWindowTitleHidden;
     window.titlebarAppearsTransparent = YES;
     window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
@@ -2197,7 +2197,7 @@ int32_t bs_editor_export(const uint8_t *path, size_t path_len) {
             AVAssetWriterInput *input = copy[1];
             const BOOL counts = output == frames;
             __block BOOL finished = NO;
-            [input requestMediaDataWhenReadyOnQueue:dispatch_queue_create("bloodshot.export", DISPATCH_QUEUE_SERIAL)
+            [input requestMediaDataWhenReadyOnQueue:dispatch_queue_create("anothershot.export", DISPATCH_QUEUE_SERIAL)
                                          usingBlock:^{
                                            while (!finished && input.readyForMoreMediaData) {
                                                CMSampleBufferRef sample = [output copyNextSampleBuffer];
@@ -2237,7 +2237,7 @@ int32_t bs_editor_export(const uint8_t *path, size_t path_len) {
         }
         if (writer.status == AVAssetWriterStatusCompleted) return 1;
         if (cancelled) return -1;
-        NSLog(@"bloodshot: export: %@ %@", reader.error.localizedDescription, writer.error.localizedDescription);
+        NSLog(@"anothershot: export: %@ %@", reader.error.localizedDescription, writer.error.localizedDescription);
         return 0;
     }
 }

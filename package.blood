@@ -1,7 +1,7 @@
 Package {
-    name: "bloodshot"
-    version: "0.1.1"
-    entry: "bloodshot.main"
+    name: "anothershot"
+    version: "0.2.0"
+    entry: "anothershot.main"
     // No .Net, on purpose: captures never leave the device.
     caps: [.Fs, .Env, .Stdio, .Clock]
     deps: [
@@ -13,7 +13,7 @@ Package {
     ffi: Ffi {
         symbols: ["bs_*"]
         macos: Link {
-            c_sources: ["native/bloodshot_mac.m", "native/bloodshot_overlay.m", "native/bloodshot_record.m", "native/bloodshot_editor.m"]
+            c_sources: ["native/anothershot_mac.m", "native/anothershot_overlay.m", "native/anothershot_record.m", "native/anothershot_editor.m"]
             include_dirs: ["native"]
             c_flags: ["-std=c23", "-O2", "-fobjc-arc", "-Wall", "-Wextra"]
             frameworks: ["AppKit", "AVFoundation", "CoreImage", "CoreVideo", "IOSurface", "Foundation", "Carbon", "CoreGraphics", "CoreMedia", "ScreenCaptureKit", "Vision", "QuartzCore", "ServiceManagement", "Speech"]

@@ -1,4 +1,4 @@
-// Thin macOS adapter for bloodshot_mac.h. No business logic lives here.
+// Thin macOS adapter for anothershot_mac.h. No business logic lives here.
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
 #import <QuartzCore/QuartzCore.h>
@@ -9,8 +9,8 @@
 #include <math.h>
 #include <string.h>
 
-#include "bloodshot_mac.h"
-#import "bloodshot_shared.h"
+#include "anothershot_mac.h"
+#import "anothershot_shared.h"
 
 static const uint32_t BSMaxSide = 32768;
 static const NSTimeInterval BSCaptureTimeout = 5.0;
@@ -175,7 +175,7 @@ static void BSRequest(int32_t event) {
     NSError *error = nil;
     const BOOL ok = service.status == SMAppServiceStatusEnabled ? [service unregisterAndReturnError:&error]
                                                                 : [service registerAndReturnError:&error];
-    if (!ok) NSLog(@"bloodshot: open at login: %@", error.localizedDescription);
+    if (!ok) NSLog(@"anothershot: open at login: %@", error.localizedDescription);
     // macOS can hold the change until the user approves it there.
     if (!ok || service.status == SMAppServiceStatusRequiresApproval) [SMAppService openSystemSettingsLoginItems];
 }
@@ -271,7 +271,7 @@ void BSReleaseKeys(void) {
 
 static void BSCreateStatusItem(void) {
     BSStatus = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
-    NSImage *icon = [NSImage imageWithSystemSymbolName:@"viewfinder" accessibilityDescription:@"Bloodshot"];
+    NSImage *icon = [NSImage imageWithSystemSymbolName:@"viewfinder" accessibilityDescription:@"Anothershot"];
     icon.template = YES;
     BSStatus.button.image = icon;
 
@@ -287,7 +287,7 @@ static void BSCreateStatusItem(void) {
         login.target = BSTarget;
         [menu addItem:NSMenuItem.separatorItem];
     }
-    NSMenuItem *quit = [menu addItemWithTitle:@"Quit Bloodshot" action:@selector(quit:) keyEquivalent:@""];
+    NSMenuItem *quit = [menu addItemWithTitle:@"Quit Anothershot" action:@selector(quit:) keyEquivalent:@""];
     quit.target = BSTarget;
     BSStatus.menu = menu;
 }
@@ -370,7 +370,7 @@ id BSAwait(NSDate *deadline, void (^start)(BSFinish finish)) {
     });
     while (!result.done && deadline.timeIntervalSinceNow > 0) BSPump(deadline);
     if (!result.value) {
-        NSLog(@"bloodshot: capture failed: %@", result.done ? result.error.localizedDescription : @"timed out");
+        NSLog(@"anothershot: capture failed: %@", result.done ? result.error.localizedDescription : @"timed out");
     }
     return result.value;
 }
@@ -441,7 +441,7 @@ static id BSCaptureSized(SCContentFilter *filter, size_t width, size_t height, N
     return BSCaptureArea(filter, CGRectNull, width, height, deadline);
 }
 
-// Everything on a display except Bloodshot's own windows.
+// Everything on a display except Anothershot's own windows.
 SCContentFilter *BSDisplayFilter(SCShareableContent *content, CGDirectDisplayID displayID) {
     SCDisplay *display = nil;
     for (SCDisplay *candidate in content.displays) {
@@ -692,7 +692,7 @@ int32_t bs_scroll_begin(const BsRect *region) {
         session.source = BSSourceRect(area, screen);
         session.outline = BSOutline(area);
         session.bar = BSScrollBar(session, area, screen.visibleFrame);
-        // Shown before the filter is made: Bloodshot is only excluded once it has windows on screen.
+        // Shown before the filter is made: Anothershot is only excluded once it has windows on screen.
         [session.outline orderFrontRegardless];
         [session.bar orderFrontRegardless];
         BSRestoreFrontApp();  // the app below has to receive the scrolling
@@ -824,7 +824,7 @@ void BSWarmReader(void) {
         CGContextFillRect(context, (CGRect){CGPointZero, size});
         [NSGraphicsContext saveGraphicsState];
         NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithCGContext:context flipped:NO];
-        [@"Bloodshot" drawAtPoint:NSMakePoint(20, 14) withAttributes:@{NSFontAttributeName : [NSFont systemFontOfSize:28]}];
+        [@"Anothershot" drawAtPoint:NSMakePoint(20, 14) withAttributes:@{NSFontAttributeName : [NSFont systemFontOfSize:28]}];
         [NSGraphicsContext restoreGraphicsState];
         CGImageRef image = CGBitmapContextCreateImage(context);
         CGContextRelease(context);
@@ -858,7 +858,7 @@ uint64_t bs_ocr_run(const uint8_t *rgba, size_t len, uint32_t width, uint32_t he
         }
         CGImageRelease(image);
         if (!ok) {
-            NSLog(@"bloodshot: OCR failed: %@", error.localizedDescription);
+            NSLog(@"anothershot: OCR failed: %@", error.localizedDescription);
             return 0;
         }
 
@@ -1880,7 +1880,7 @@ static BSPreviewWindow *BSCreatePreview(CGImageRef image, uint32_t hidden, NSRec
 
     window.releasedWhenClosed = NO;
     window.delegate = window;
-    window.title = @"Bloodshot";
+    window.title = @"Anothershot";
     window.titleVisibility = NSWindowTitleHidden;
     window.titlebarAppearsTransparent = YES;
     window.movableByWindowBackground = YES;

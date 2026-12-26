@@ -1,4 +1,4 @@
-namespace bloodshot.domain
+namespace anothershot.domain
 
 priv fn click(at: f64) -> Click { Click { at, x: 0.0, y: 0.0 } }
 

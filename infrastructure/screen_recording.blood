@@ -1,4 +1,4 @@
-namespace bloodshot.infrastructure
+namespace anothershot.infrastructure
 
 @derive(Copy)
 pub struct RecordingFailed {}
@@ -11,7 +11,7 @@ pub struct RecordingFiles {
 }
 
 pub fn RecordingFiles.of(home: str) -> RecordingFiles {
-    RecordingFiles { folder: "$home/Library/Application Support/Bloodshot/Recordings", desktop: "$home/Desktop" }
+    RecordingFiles { folder: "$home/Library/Application Support/Anothershot/Recordings", desktop: "$home/Desktop" }
 }
 
 /// Asks what to record and records it until the user stops. `false` when the user cancels.
@@ -36,7 +36,7 @@ fn RecordingFiles.start(files: RecordingFiles, name: str, target: BsTarget, opti
 }
 
 /// Opens the editor on a recording. The path of the video, or `.None` when the user discards it.
-pub fn RecordingFiles.edit(files: RecordingFiles, name: str, backdrops: Vec<bloodshot.domain.Backdrop>) -> Option<str> needs { MacSys, std.sys.Fs, bloodshot.application.TextRecognizer } fails { RecordingFailed, std.sys.IoError } {
+pub fn RecordingFiles.edit(files: RecordingFiles, name: str, backdrops: Vec<anothershot.domain.Backdrop>) -> Option<str> needs { MacSys, std.sys.Fs, anothershot.application.TextRecognizer } fails { RecordingFailed, std.sys.IoError } {
     let editor = files.open(name, backdrops, true) catch {
         EditorFailed { .. } => { return .Some(files.keep_original(name)?) }
         _ => ?
@@ -55,7 +55,7 @@ pub fn RecordingFiles.edit(files: RecordingFiles, name: str, backdrops: Vec<bloo
 }
 
 /// Saves a recording with the automatic edit, without asking.
-pub fn RecordingFiles.finish(files: RecordingFiles, name: str, backdrops: Vec<bloodshot.domain.Backdrop>) -> str needs { MacSys, std.sys.Fs, bloodshot.application.TextRecognizer } fails { RecordingFailed, std.sys.IoError } {
+pub fn RecordingFiles.finish(files: RecordingFiles, name: str, backdrops: Vec<anothershot.domain.Backdrop>) -> str needs { MacSys, std.sys.Fs, anothershot.application.TextRecognizer } fails { RecordingFailed, std.sys.IoError } {
     let video = files.video(name)
     let editor = files.open(name, backdrops, false) catch {
         EditorFailed { .. } => { return files.keep_original(name)? }
@@ -74,7 +74,7 @@ pub fn RecordingFiles.finish(files: RecordingFiles, name: str, backdrops: Vec<bl
 }
 
 /// Saves the recordings that a crash or a power cut left behind.
-pub fn RecordingFiles.recover(files: RecordingFiles, backdrops: Vec<bloodshot.domain.Backdrop>) -> Vec<str> needs { MacSys, std.sys.Fs, bloodshot.application.TextRecognizer } fails { RecordingFailed, std.sys.IoError } {
+pub fn RecordingFiles.recover(files: RecordingFiles, backdrops: Vec<anothershot.domain.Backdrop>) -> Vec<str> needs { MacSys, std.sys.Fs, anothershot.application.TextRecognizer } fails { RecordingFailed, std.sys.IoError } {
     let saved: Vec<str> = []
     if !std.sys.Fs.exists(files.folder)? { return saved }
     for entry in std.sys.Fs.list(files.folder)? {
@@ -91,12 +91,12 @@ priv fn RecordingFiles.pointer(files: RecordingFiles, name: str) -> str { "${fil
 
 priv fn RecordingFiles.video(files: RecordingFiles, name: str) -> str { "${files.desktop}/$name.mp4" }
 
-priv fn RecordingFiles.open(files: RecordingFiles, name: str, backdrops: Vec<bloodshot.domain.Backdrop>, with_window: bool) -> VideoEditor needs { MacSys, std.sys.Fs } fails { EditorFailed, RecordingFailed, std.sys.IoError } {
+priv fn RecordingFiles.open(files: RecordingFiles, name: str, backdrops: Vec<anothershot.domain.Backdrop>, with_window: bool) -> VideoEditor needs { MacSys, std.sys.Fs } fails { EditorFailed, RecordingFailed, std.sys.IoError } {
     if !std.sys.Fs.exists(files.movie(name))? { fail RecordingFailed {} }
     open_movie(files.movie(name), backdrops, with_window)?
 }
 
-priv fn open_movie(movie: str, backdrops: Vec<bloodshot.domain.Backdrop>, with_window: bool) -> VideoEditor needs { MacSys, std.sys.Fs } fails { EditorFailed, std.sys.IoError } {
+priv fn open_movie(movie: str, backdrops: Vec<anothershot.domain.Backdrop>, with_window: bool) -> VideoEditor needs { MacSys, std.sys.Fs } fails { EditorFailed, std.sys.IoError } {
     let pointer = "$movie.pointer"
     // Without it the video only loses its pointer and its zooms.
     let track = if std.sys.Fs.exists(pointer)? { std.text.from_utf8_lossy(std.sys.Fs.read(pointer)?) } else { "" }
@@ -104,7 +104,7 @@ priv fn open_movie(movie: str, backdrops: Vec<bloodshot.domain.Backdrop>, with_w
 }
 
 /// Opens the editor on any movie, which stays as it is. `false` when the user discards the video.
-pub fn edit_movie(movie: str, video: str, backdrops: Vec<bloodshot.domain.Backdrop>) -> bool needs { MacSys, std.sys.Fs, bloodshot.application.TextRecognizer } fails { EditorFailed, std.sys.IoError } {
+pub fn edit_movie(movie: str, video: str, backdrops: Vec<anothershot.domain.Backdrop>) -> bool needs { MacSys, std.sys.Fs, anothershot.application.TextRecognizer } fails { EditorFailed, std.sys.IoError } {
     let editor = open_movie(movie, backdrops, true)?
     defer MacSys.editor_close()
     editor.run(video)? is .Exported { .. }

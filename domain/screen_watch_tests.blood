@@ -1,4 +1,4 @@
-namespace bloodshot.domain
+namespace anothershot.domain
 
 /// Every row has its own pattern, as text has.
 priv fn page(offset: u64) -> Vec<u8> {

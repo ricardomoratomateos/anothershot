@@ -1,4 +1,4 @@
-namespace bloodshot.domain
+namespace anothershot.domain
 
 priv fn step_at(x: f64) -> Annotation {
     Annotation { shape: .Step { at: Point { x, y: 5.0 } }, style: Style { ink: 0xFF0000, scale: 1.0, filled: false } }

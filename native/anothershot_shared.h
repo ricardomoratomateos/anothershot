@@ -1,11 +1,11 @@
-// What the shim's own files share. Blood never sees this: its contract is bloodshot_mac.h.
-#ifndef BLOODSHOT_SHARED_H
-#define BLOODSHOT_SHARED_H
+// What the shim's own files share. Blood never sees this: its contract is anothershot_mac.h.
+#ifndef ANOTHERSHOT_SHARED_H
+#define ANOTHERSHOT_SHARED_H
 
 #import <AppKit/AppKit.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 
-#include "bloodshot_mac.h"
+#include "anothershot_mac.h"
 
 extern int32_t BSPendingCapture;
 extern BOOL BSPendingQuit;
@@ -58,7 +58,7 @@ typedef void (^BSFinish)(id value, NSError *error);
 id BSAwait(NSDate *deadline, void (^start)(BSFinish finish));
 NSDate *BSCaptureDeadline(void);
 SCShareableContent *BSShareableContent(BOOL onScreenOnly, NSDate *deadline);
-// Everything on a display except Bloodshot's own windows.
+// Everything on a display except Anothershot's own windows.
 SCContentFilter *BSDisplayFilter(SCShareableContent *content, CGDirectDisplayID displayID);
 
 // All that the filter selects, at its native scale.

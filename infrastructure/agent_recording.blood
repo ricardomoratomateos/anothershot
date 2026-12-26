@@ -1,5 +1,5 @@
 /// Screen recording for the MCP server.
-namespace bloodshot.infrastructure
+namespace anothershot.infrastructure
 
 /// Standard input that keeps the recording bar alive while it waits, so that the user can always
 /// pause or stop what an agent records. Reading fails once when the user stops it.
@@ -36,10 +36,10 @@ fn AgentRecorder.start(mut recorder: AgentRecorder, window_id: u32) needs { MacS
 }
 
 /// Saves the running recording, if there is one. The path of the last one saved.
-fn AgentRecorder.stop(mut recorder: AgentRecorder) -> Option<str> needs { MacSys, std.sys.Fs, bloodshot.application.TextRecognizer } fails { RecordingFailed, std.sys.IoError } {
+fn AgentRecorder.stop(mut recorder: AgentRecorder) -> Option<str> needs { MacSys, std.sys.Fs, anothershot.application.TextRecognizer } fails { RecordingFailed, std.sys.IoError } {
     if std.mem.replace<Option<str>>(mut recorder.running, .None) is .Some(name) {
         let _ = MacSys.record_end()
-        recorder.saved = .Some(recorder.files.finish(name, bloodshot.domain.Backdrop.presets())?)
+        recorder.saved = .Some(recorder.files.finish(name, anothershot.domain.Backdrop.presets())?)
     }
     recorder.saved.clone()
 }

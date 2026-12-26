@@ -1,4 +1,4 @@
-namespace bloodshot.domain
+namespace anothershot.domain
 
 /// Stretches of one level, in tenths of a second.
 priv fn levels(stretches: Vec<(u64, f64)>) -> Vec<f64> {

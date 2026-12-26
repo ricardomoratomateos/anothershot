@@ -1,6 +1,6 @@
-# Bloodshot
+# Anothershot
 
-The best screenshot tool in history. It also records your screen and edits the video for you. Tiny, native macOS, open source and written in [Blood](https://github.com/anomalyco/blood).
+Another screenshot tool. The best one in history. It also records your screen and edits the video for you. Tiny, native macOS, open source and written in [Blood](https://github.com/anomalyco/blood).
 
 ![A terminal with its secrets covered by frosted glass, on a purple and orange backdrop](docs/hero.png)
 
@@ -13,15 +13,15 @@ The best screenshot tool in history. It also records your screen and edits the v
 
 ## The glass is fake, on purpose
 
-Blurred text can sometimes be recovered. Bloodshot never blurs your secret: the glass is computed only from the pixels around it, and the "text" behind it is made up. A test checks that two different secrets give exactly the same pixels.
+Blurred text can sometimes be recovered. Anothershot never blurs your secret: the glass is computed only from the pixels around it, and the "text" behind it is made up. A test checks that two different secrets give exactly the same pixels.
 
 Detection is an aid, not a guarantee. It can miss a key that wraps over two lines, that text recognition misreads, or that has no recognisable prefix or name. **Look at the capture before you share it.**
 
 ## Install
 
-1. Download [Bloodshot.dmg](https://github.com/ricardomoratomateos/bloodshot/releases/latest/download/Bloodshot.dmg) (1.4 MB) and drag the app to Applications. It needs an Apple Silicon Mac with macOS 15.2 or newer.
+1. Download [Anothershot.dmg](https://github.com/ricardomoratomateos/anothershot/releases/latest/download/Anothershot.dmg) (1.4 MB) and drag the app to Applications. It needs an Apple Silicon Mac with macOS 15.2 or newer.
 2. Open it. macOS blocks it, because it is not notarized by Apple yet. Go to System Settings, **Privacy & Security**, and click **Open Anyway**. If you would rather not, [build it yourself](#build-it).
-3. Allow Screen Recording when macOS asks, and open Bloodshot again. It lives in the menu bar.
+3. Allow Screen Recording when macOS asks, and open Anothershot again. It lives in the menu bar.
 
 ## Use it
 
@@ -70,23 +70,23 @@ You can pause, and `⌥⇧5` stops. The editor opens with the video already edit
 
 It looks for secrets while you edit, and covers them with the same fake glass. The glass follows the text when it scrolls. A secret that is on screen for less than a sixth of a second can be missed, so **watch the video before you share it**.
 
-`./bloodshot edit movie.mov video.mp4` opens the editor on any movie.
+`./anothershot edit movie.mov video.mp4` opens the editor on any movie.
 
-If Bloodshot or the Mac stops in the middle, you lose about the last two seconds. The rest appears on the Desktop the next time you open Bloodshot.
+If Anothershot or the Mac stops in the middle, you lose about the last two seconds. The rest appears on the Desktop the next time you open Anothershot.
 
 ### Clean an image you already have
 
-You can also clean an existing image, with the command inside `Bloodshot.app/Contents/MacOS`:
+You can also clean an existing image, with the command inside `Anothershot.app/Contents/MacOS`:
 
 ```sh
-./bloodshot redact in.png out.png        # hide secrets
-./bloodshot redact in.png out.png dusk   # and add a backdrop: dusk, lagoon, iris, graphite
+./anothershot redact in.png out.png        # hide secrets
+./anothershot redact in.png out.png dusk   # and add a backdrop: dusk, lagoon, iris, graphite
 ```
 
 ## Let your agent see your screen, not your secrets
 
 ```sh
-claude mcp add bloodshot -- /Applications/Bloodshot.app/Contents/MacOS/bloodshot mcp
+claude mcp add anothershot -- /Applications/Anothershot.app/Contents/MacOS/anothershot mcp
 ```
 
 | Tool | What the agent gets |
@@ -112,11 +112,11 @@ You need an Apple Silicon Mac with macOS 15.2 or newer, the Xcode Command Line T
 
 ```sh
 ./packaging/build_app.sh
-cp -R dist/Bloodshot.app /Applications/
-open /Applications/Bloodshot.app
+cp -R dist/Anothershot.app /Applications/
+open /Applications/Anothershot.app
 ```
 
-macOS asks for Screen Recording permission the first time. Allow it, then open Bloodshot again. It asks for the microphone, the camera, the shortcuts (Input Monitoring) and the subtitles (Speech Recognition) only when you turn them on. It lives in the menu bar, where you can also turn on **Open at login**.
+macOS asks for Screen Recording permission the first time. Allow it, then open Anothershot again. It asks for the microphone, the camera, the shortcuts (Input Monitoring) and the subtitles (Speech Recognition) only when you turn them on. It lives in the menu bar, where you can also turn on **Open at login**.
 
 The app is signed ad hoc, so macOS asks for the permission again after every build. Set `SIGN_IDENTITY` to a certificate of yours to avoid that.
 

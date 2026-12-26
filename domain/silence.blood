@@ -1,4 +1,4 @@
-namespace bloodshot.domain
+namespace anothershot.domain
 
 priv const FLOOR_PERCENTILE: f64 = 0.1
 priv const LOUD_PERCENTILE: f64 = 0.95

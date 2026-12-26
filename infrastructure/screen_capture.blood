@@ -1,4 +1,4 @@
-namespace bloodshot.infrastructure
+namespace anothershot.infrastructure
 
 @derive(Copy, Eq)
 pub enum CaptureMode { Area, Window, Screen, Scroll }
@@ -28,7 +28,7 @@ pub struct CaptureFailed {}
 
 /// Asks the user for a target when the mode needs one and returns its pixels, or `.None` when
 /// they cancel.
-pub fn capture(mode: CaptureMode) -> Option<bloodshot.domain.Frame> needs { MacSys } fails { CaptureFailed, bloodshot.domain.BadFrame } {
+pub fn capture(mode: CaptureMode) -> Option<anothershot.domain.Frame> needs { MacSys } fails { CaptureFailed, anothershot.domain.BadFrame } {
     let handle: u64 = 0
     match mode {
         .Area => {
@@ -62,10 +62,10 @@ pub fn capture(mode: CaptureMode) -> Option<bloodshot.domain.Frame> needs { MacS
 }
 
 /// Joins what the area shows while the user scrolls it, until they finish or it is full.
-priv fn capture_scrolling(area: BsRect) -> Option<bloodshot.domain.Frame> needs { MacSys } fails { CaptureFailed, bloodshot.domain.BadFrame } {
+priv fn capture_scrolling(area: BsRect) -> Option<anothershot.domain.Frame> needs { MacSys } fails { CaptureFailed, anothershot.domain.BadFrame } {
     if MacSys.scroll_begin(area) != 1 { fail CaptureFailed {} }
     defer MacSys.scroll_end()
-    let stitch = bloodshot.domain.ScrollStitch.new(scroll_view()?)
+    let stitch = anothershot.domain.ScrollStitch.new(scroll_view()?)
     let lost: i32 = 0
     let answer = BS_SCROLL_GO_ON
     while answer == BS_SCROLL_GO_ON {
@@ -81,19 +81,19 @@ priv fn capture_scrolling(area: BsRect) -> Option<bloodshot.domain.Frame> needs 
     .Some(stitch.finish()?)
 }
 
-priv fn scroll_view() -> bloodshot.domain.Frame needs { MacSys } fails { CaptureFailed, bloodshot.domain.BadFrame } {
+priv fn scroll_view() -> anothershot.domain.Frame needs { MacSys } fails { CaptureFailed, anothershot.domain.BadFrame } {
     let handle = MacSys.scroll_capture()
     if handle == 0 { fail CaptureFailed {} }
     defer MacSys.image_free(handle)
     frame_of(handle)?
 }
 
-priv fn frame_of(handle: u64) -> bloodshot.domain.Frame needs { MacSys } fails { CaptureFailed, bloodshot.domain.BadFrame } {
+priv fn frame_of(handle: u64) -> anothershot.domain.Frame needs { MacSys } fails { CaptureFailed, anothershot.domain.BadFrame } {
     let width = MacSys.image_width(handle)
     let height = MacSys.image_height(handle)
     let pixels: Vec<u8> = Vec.filled(width.to_u64() * height.to_u64() * 4, 0)
     if MacSys.image_copy_rgba(handle, mut pixels) != pixels.len() {
         fail CaptureFailed {}
     }
-    bloodshot.domain.Frame.of(width, height, move pixels)?
+    anothershot.domain.Frame.of(width, height, move pixels)?
 }

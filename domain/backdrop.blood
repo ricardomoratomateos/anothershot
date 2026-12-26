@@ -1,4 +1,4 @@
-namespace bloodshot.domain
+namespace anothershot.domain
 
 /// Backdrops are smooth, so a small image scaled up is enough, and it is fast.
 pub const BACKDROP_WIDTH: u32 = 320

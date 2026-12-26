@@ -1,4 +1,4 @@
-namespace bloodshot.domain
+namespace anothershot.domain
 
 /// Larger videos only make slower uploads: sites scale them down.
 priv const LONGEST_SIDE: f64 = 2560.0

@@ -4,7 +4,7 @@
 
 #include <poll.h>
 
-#import "bloodshot_shared.h"
+#import "anothershot_shared.h"
 
 static const int32_t BSFrameRate = 60;
 // The hardware H.264 encoder takes nothing larger.
@@ -26,7 +26,7 @@ NSString *BSPath(const uint8_t *path, size_t len) {
 #pragma mark - Recorder
 
 // The camera and its circle on the screen, which shows the user what will be recorded. ScreenCaptureKit
-// leaves the circle out, as all of Bloodshot.
+// leaves the circle out, as all of Anothershot.
 @interface BSCamera : NSObject
 @property(nonatomic, strong) AVCaptureSession *session;
 @property(nonatomic, strong) AVCaptureVideoDataOutput *output;
@@ -40,7 +40,7 @@ NSString *BSPath(const uint8_t *path, size_t len) {
     NSError *error = nil;
     AVCaptureDeviceInput *input = device ? [AVCaptureDeviceInput deviceInputWithDevice:device error:&error] : nil;
     if (!input) {
-        NSLog(@"bloodshot: camera: %@", error.localizedDescription ?: @"none");
+        NSLog(@"anothershot: camera: %@", error.localizedDescription ?: @"none");
         return nil;
     }
     BSCamera *camera = [[BSCamera alloc] init];
@@ -141,7 +141,7 @@ static int BSPointerShape(void) {
 
 - (instancetype)init {
     if ((self = [super init])) {
-        _queue = dispatch_queue_create("bloodshot.record", DISPATCH_QUEUE_SERIAL);
+        _queue = dispatch_queue_create("anothershot.record", DISPATCH_QUEUE_SERIAL);
         _pausedAt = kCMTimeInvalid;
         _resumedAt = kCMTimeInvalid;
         _skipped = kCMTimeZero;
@@ -192,7 +192,7 @@ static int BSPointerShape(void) {
     NSError *error = nil;
     self.writer = [AVAssetWriter assetWriterWithURL:[NSURL fileURLWithPath:path] fileType:AVFileTypeQuickTimeMovie error:&error];
     if (!self.writer) {
-        NSLog(@"bloodshot: record: %@", error.localizedDescription);
+        NSLog(@"anothershot: record: %@", error.localizedDescription);
         return NO;
     }
     // Written in pieces, so that a crash loses the last seconds and not the recording.
@@ -209,7 +209,7 @@ static int BSPointerShape(void) {
     if (options.system_audio) self.system = [self audioInputWithChannels:2];
     if (options.microphone) self.microphone = [self audioInputWithChannels:1];
     if ([self.writer startWriting]) return YES;
-    NSLog(@"bloodshot: record: %@", self.writer.error.localizedDescription);
+    NSLog(@"anothershot: record: %@", self.writer.error.localizedDescription);
     return NO;
 }
 
@@ -263,7 +263,7 @@ static int BSPointerShape(void) {
     }
     CFRelease(kept);
     if (self.writer.status == AVAssetWriterStatusFailed) {
-        NSLog(@"bloodshot: record: %@", self.writer.error.localizedDescription);
+        NSLog(@"anothershot: record: %@", self.writer.error.localizedDescription);
         self.ended = YES;
         BSWakeMain();
     }
@@ -296,7 +296,7 @@ static void BSWakeMain(void) {
 // The user stopped it from the menu bar, or the window or display is gone.
 - (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
     (void)stream;
-    NSLog(@"bloodshot: record: stopped by macOS: %@", error.localizedDescription);
+    NSLog(@"anothershot: record: stopped by macOS: %@", error.localizedDescription);
     self.ended = YES;
     BSWakeMain();
 }
@@ -331,7 +331,7 @@ static void BSWakeMain(void) {
     const int shape = !CGRectContainsPoint(self.area, at) ? BSShapeHidden : tick % 4 == 0 ? BSPointerShape() : self.shape;
     const char kind = pressed == self.pressed ? 'm' : pressed ? 'd' : 'u';
     if (kind == 'm' && shape == self.shape && CGPointEqualToPoint(at, self.pointer)) return;
-    // A click outside, on Bloodshot's own bar for one, is not part of the recording.
+    // A click outside, on Anothershot's own bar for one, is not part of the recording.
     const char written = kind == 'd' && shape == BSShapeHidden ? 'm' : kind;
     fprintf(self.pointerLog, "%c %.4f %.1f %.1f %d\n", written, self.secondNow,
             (at.x - self.area.origin.x) * self.pixelsPerPoint, (at.y - self.area.origin.y) * self.pixelsPerPoint, shape);
@@ -372,7 +372,7 @@ static CGEventRef BSKeyPressed(CGEventTapProxy proxy, CGEventType type, CGEventR
     self.keyTap = CGEventTapCreate(kCGSessionEventTap, kCGTailAppendEventTap, kCGEventTapOptionListenOnly,
                                    CGEventMaskBit(kCGEventKeyDown), BSKeyPressed, (__bridge void *)self);
     if (!self.keyTap) {
-        NSLog(@"bloodshot: record: macOS does not allow shortcuts to be seen");
+        NSLog(@"anothershot: record: macOS does not allow shortcuts to be seen");
         return;
     }
     CFRunLoopSourceRef source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, self.keyTap, 0);
@@ -450,9 +450,9 @@ static CGEventRef BSKeyPressed(CGEventTapProxy proxy, CGEventType type, CGEventR
     BSAwait([NSDate dateWithTimeIntervalSinceNow:60], ^(BSFinish finish) {
       [self.writer finishWritingWithCompletionHandler:^{ finish(@YES, nil); }];
     });
-    NSLog(@"bloodshot: recorded %llu frames, %llu dropped", self.frames, self.dropped);
+    NSLog(@"anothershot: recorded %llu frames, %llu dropped", self.frames, self.dropped);
     if (self.writer.status == AVAssetWriterStatusCompleted) return YES;
-    NSLog(@"bloodshot: record: %@", self.writer.error.localizedDescription);
+    NSLog(@"anothershot: record: %@", self.writer.error.localizedDescription);
     return NO;
 }
 @end
@@ -871,7 +871,7 @@ int32_t bs_record_begin(const BsTarget *target, const BsRecordOptions *options, 
             BSControls.visible = screen.visibleFrame;
         }
         BSControls.options = *options;
-        // Shown before the filter is made: Bloodshot is only excluded once it has windows on screen.
+        // Shown before the filter is made: Anothershot is only excluded once it has windows on screen.
         [BSControls showLive];
         BSPumpFor(0.12);
         NSDate *deadline = BSCaptureDeadline();
@@ -922,7 +922,7 @@ int32_t bs_record_begin(const BsTarget *target, const BsRecordOptions *options, 
             if (ok && options->microphone) {
                 ok = [recorder.stream addStreamOutput:recorder type:SCStreamOutputTypeMicrophone sampleHandlerQueue:recorder.queue error:&error];
             }
-            if (!ok) NSLog(@"bloodshot: record: %@", error.localizedDescription);
+            if (!ok) NSLog(@"anothershot: record: %@", error.localizedDescription);
             ok = ok && [BSAwait(deadline, ^(BSFinish finish) {
                    [recorder.stream startCaptureWithCompletionHandler:^(NSError *failure) { finish(failure ? nil : @YES, failure); }];
                  }) boolValue];

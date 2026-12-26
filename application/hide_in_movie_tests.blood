@@ -1,4 +1,4 @@
-namespace bloodshot.application
+namespace anothershot.application
 
 priv const SIDE: u32 = 200
 priv const EMPTY: u8 = 40
@@ -13,7 +13,7 @@ priv layer MovieFrames.Fake(colors: Vec<u8>): MovieFrames {
         luma = Vec.filled(luma.len(), colors[index])
         .Some(FrameTime { from: index.to_f64() * 0.5, until: index.to_f64() * 0.5 + 0.5 })
     }
-    fn pixels(band: bloodshot.domain.Band) -> Vec<u8> {
+    fn pixels(band: anothershot.domain.Band) -> Vec<u8> {
         let index = std.sync.Shared.with_mutex<u64, u64>(shown, |mut count: u64| -> u64 { count - 1 })
         Vec.filled(SIDE.to_u64() * band.rows().to_u64() * 4, colors[index])
     }
@@ -24,13 +24,13 @@ priv layer TextRecognizer.ByColor: TextRecognizer {
     fn recognize(pixels: [u8], _width: u32, _height: u32) -> u64 { if pixels[0] == WITH_KEY { 1 } else { 0 } }
     fn line_count(recognition: u64) -> u32 { recognition.to_u32() }
     fn line_text(_recognition: u64, _line: u32) -> str { "jane@example.com" }
-    fn locate(_recognition: u64, _line: u32, _span: bloodshot.domain.TextSpan) -> bloodshot.domain.BoundingBox {
-        bloodshot.domain.BoundingBox { x: 20.0, y: 60.0, w: 100.0, h: 12.0 }
+    fn locate(_recognition: u64, _line: u32, _span: anothershot.domain.TextSpan) -> anothershot.domain.BoundingBox {
+        anothershot.domain.BoundingBox { x: 20.0, y: 60.0, w: 100.0, h: 12.0 }
     }
     fn release(_recognition: u64) {}
 }
 
-priv fn covered(colors: Vec<u8>) -> MovieScan fails { MovieUnreadable, RecognitionFailed, regex.Refused, bloodshot.domain.BadFrame } {
+priv fn covered(colors: Vec<u8>) -> MovieScan fails { MovieUnreadable, RecognitionFailed, regex.Refused, anothershot.domain.BadFrame } {
     let scan = MovieScan.new(SIDE, SIDE)
     provide { MovieFrames.Fake(colors), TextRecognizer.ByColor } {
         while scan.step()? is .Some(_) {}

@@ -1,4 +1,4 @@
-namespace bloodshot.domain
+namespace anothershot.domain
 
 /// A page where every row has its own colour, except for a blank stretch.
 priv fn page_row(row: u64) -> u8 {

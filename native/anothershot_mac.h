@@ -2,8 +2,8 @@
 // Rules: no business logic here. The shim never decides what is a secret.
 // All calls happen on the main thread. Text is UTF-8. Image pixels are straight RGBA8,
 // tightly packed, top-left origin. Slices are passed as (pointer, size_t).
-#ifndef BLOODSHOT_MAC_H
-#define BLOODSHOT_MAC_H
+#ifndef ANOTHERSHOT_MAC_H
+#define ANOTHERSHOT_MAC_H
 
 #include <stddef.h>
 #include <stdint.h>
@@ -57,7 +57,7 @@ void bs_screen_access_open_settings(void);
 int32_t bs_select_region(BsRect *out);
 
 // Highlights the window under the pointer; click picks it. 1 = selected, 0 = cancelled (Esc).
-// Skips the desktop, the Dock, the menu bar and Bloodshot's own windows.
+// Skips the desktop, the Dock, the menu bar and Anothershot's own windows.
 int32_t bs_select_window(uint32_t *out_window_id);
 
 // What to capture or record. `area` is where it is now, in global display points, top-left origin.
@@ -87,7 +87,7 @@ uint64_t bs_capture_wallpaper(uint32_t width, uint32_t height);
 // gives the focus back to the app below. 1 = ok. Enter or the shortcut = done, Esc = cancel.
 enum { BS_SCROLL_GO_ON = 0, BS_SCROLL_DONE = 1, BS_SCROLL_CANCELLED = 2 };
 int32_t bs_scroll_begin(const BsRect *region);
-// The area now, without Bloodshot's own windows. An image handle.
+// The area now, without Anothershot's own windows. An image handle.
 uint64_t bs_scroll_capture(void);
 // Shows progress and handles pending events without blocking. Returns a BS_SCROLL_*.
 int32_t bs_scroll_poll(uint32_t rows, int32_t lost);

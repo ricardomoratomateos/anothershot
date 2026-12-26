@@ -6,7 +6,7 @@
 *.exp
 *.o
 *.obj
-/bloodshot
+/anothershot
 /CLAUDE.local.md
 .DS_Store
 /dist/

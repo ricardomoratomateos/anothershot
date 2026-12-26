@@ -2,12 +2,12 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleExecutable</key><string>bloodshot</string>
-    <key>CFBundleIconFile</key><string>Bloodshot</string>
-    <key>CFBundleIdentifier</key><string>io.github.ricardomoratomateos.bloodshot</string>
-    <key>CFBundleName</key><string>Bloodshot</string>
+    <key>CFBundleExecutable</key><string>anothershot</string>
+    <key>CFBundleIconFile</key><string>Anothershot</string>
+    <key>CFBundleIdentifier</key><string>io.github.ricardomoratomateos.anothershot</string>
+    <key>CFBundleName</key><string>Anothershot</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.1.1</string>
+    <key>CFBundleShortVersionString</key><string>0.2.0</string>
     <key>CFBundleVersion</key><string>1</string>
     <key>LSMinimumSystemVersion</key><string>15.2</string>
     <key>LSUIElement</key><true/>

@@ -1,4 +1,4 @@
-namespace bloodshot.domain
+namespace anothershot.domain
 
 /// One entry of each colour table is left for "as in the picture before".
 priv const MOST_COLORS: u64 = 255

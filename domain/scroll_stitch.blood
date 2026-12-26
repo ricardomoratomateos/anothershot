@@ -1,4 +1,4 @@
-namespace bloodshot.domain
+namespace anothershot.domain
 
 /// Longest stitched capture: the largest texture macOS can show, less the backdrop margin.
 priv const MAX_ROWS: u64 = 15_900

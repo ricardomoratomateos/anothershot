@@ -1,4 +1,4 @@
-namespace bloodshot.domain
+namespace anothershot.domain
 
 test "a shortcut is shown until the next one starts" {
     let shown = shown_shortcuts("m 0.5 1 1 0\nk 1.0 ⌘S\nk nan ⌘X\nk 2.0 ⌘Q\n")

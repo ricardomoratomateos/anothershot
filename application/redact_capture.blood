@@ -1,22 +1,22 @@
-namespace bloodshot.application
+namespace anothershot.application
 
 /// One secret that was covered, and where.
 @derive(Copy)
 pub struct Redaction {
-    pub kind: bloodshot.domain.SecretKind
-    pub rect: bloodshot.domain.PixelRect
+    pub kind: anothershot.domain.SecretKind
+    pub rect: anothershot.domain.PixelRect
 }
 
 /// Covers every secret found in `frame` and returns what was covered. When it fails, the
 /// frame must not be shown as clean.
-pub fn redact_capture(mut frame: bloodshot.domain.Frame) -> Vec<Redaction> needs { TextRecognizer } fails { RecognitionFailed, regex.Refused } {
+pub fn redact_capture(mut frame: anothershot.domain.Frame) -> Vec<Redaction> needs { TextRecognizer } fails { RecognitionFailed, regex.Refused } {
     let redactions = find_secrets(frame)?
     for redaction in redactions { frame.cover(redaction.rect) }
     redactions
 }
 
-fn find_secrets(frame: bloodshot.domain.Frame) -> Vec<Redaction> needs { TextRecognizer } fails { RecognitionFailed, regex.Refused } {
-    let detector = bloodshot.domain.SecretDetector.new()?
+fn find_secrets(frame: anothershot.domain.Frame) -> Vec<Redaction> needs { TextRecognizer } fails { RecognitionFailed, regex.Refused } {
+    let detector = anothershot.domain.SecretDetector.new()?
     let redactions: Vec<Redaction> = []
     // Every band is read before anything is covered: a line cut by the edge of one band has to
     // reach the next one intact.
@@ -26,7 +26,7 @@ fn find_secrets(frame: bloodshot.domain.Frame) -> Vec<Redaction> needs { TextRec
     redactions
 }
 
-priv fn secrets_in(band: bloodshot.domain.Band, frame: bloodshot.domain.Frame, mut detector: bloodshot.domain.SecretDetector) -> Vec<Redaction> needs { TextRecognizer } fails { RecognitionFailed } {
+priv fn secrets_in(band: anothershot.domain.Band, frame: anothershot.domain.Frame, mut detector: anothershot.domain.SecretDetector) -> Vec<Redaction> needs { TextRecognizer } fails { RecognitionFailed } {
     let recognition = TextRecognizer.recognize(frame.band_pixels(band), frame.width, band.rows())?
     defer TextRecognizer.release(recognition)
     let found: Vec<Redaction> = []
@@ -36,7 +36,7 @@ priv fn secrets_in(band: bloodshot.domain.Band, frame: bloodshot.domain.Frame, m
             let box = TextRecognizer.locate(recognition, line, finding.span)?
             box.y = box.y + band.top.to_u64().to_f64()
             // A secret that cannot be placed on the image cannot be hidden.
-            let .Some(rect) = bloodshot.domain.PixelRect.covering(box, frame.width, frame.height) else {
+            let .Some(rect) = anothershot.domain.PixelRect.covering(box, frame.width, frame.height) else {
                 fail RecognitionFailed {}
             }
             found.push(Redaction { kind: finding.kind, rect })

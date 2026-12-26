@@ -1,4 +1,4 @@
-namespace bloodshot.domain
+namespace anothershot.domain
 
 test "removing a cover brings the original pixels back" {
     let original = Frame.of(80, 60, Vec.filled(80 * 60 * 4, 90))?

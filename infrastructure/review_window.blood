@@ -1,24 +1,24 @@
-namespace bloodshot.infrastructure
+namespace anothershot.infrastructure
 
 /// The backdrops on offer and the one in use, remembered between captures. -1 is no backdrop.
 pub struct BackdropShelf {
-    pub presets: Vec<bloodshot.domain.Backdrop>
+    pub presets: Vec<anothershot.domain.Backdrop>
     pub chosen: i32
 }
 
 pub fn BackdropShelf.new() -> BackdropShelf {
-    BackdropShelf { presets: bloodshot.domain.Backdrop.presets(), chosen: 0 }
+    BackdropShelf { presets: anothershot.domain.Backdrop.presets(), chosen: 0 }
 }
 
 /// Swaps in the current desktop picture. `false` when there is none or it is
 /// the same: the list stays as it was.
 pub fn BackdropShelf.refresh_wallpaper(mut shelf: BackdropShelf) -> bool needs { MacSys } {
-    let handle = MacSys.capture_wallpaper(bloodshot.domain.BACKDROP_WIDTH, bloodshot.domain.BACKDROP_HEIGHT)
+    let handle = MacSys.capture_wallpaper(anothershot.domain.BACKDROP_WIDTH, anothershot.domain.BACKDROP_HEIGHT)
     if handle == 0 { return false }
     defer MacSys.image_free(handle)
     try {
-        let wallpaper = bloodshot.domain.Backdrop.blurred("wallpaper", frame_of(handle)?)?
-        let all: Vec<bloodshot.domain.Backdrop> = [move wallpaper]
+        let wallpaper = anothershot.domain.Backdrop.blurred("wallpaper", frame_of(handle)?)?
+        let all: Vec<anothershot.domain.Backdrop> = [move wallpaper]
         for backdrop in shelf.presets {
             if backdrop.name != "wallpaper" { all.push(backdrop.clone()) }
         }
@@ -26,19 +26,19 @@ pub fn BackdropShelf.refresh_wallpaper(mut shelf: BackdropShelf) -> bool needs {
         true
     } catch {
         CaptureFailed { .. } => false,
-        bloodshot.domain.BadFrame { .. } => false,
+        anothershot.domain.BadFrame { .. } => false,
     }
 }
 
 /// The frame as it will be copied or saved.
-pub fn BackdropShelf.finish(shelf: BackdropShelf, move frame: bloodshot.domain.Frame) -> bloodshot.domain.Frame {
+pub fn BackdropShelf.finish(shelf: BackdropShelf, move frame: anothershot.domain.Frame) -> anothershot.domain.Frame {
     if shelf.chosen < 0 { return frame }
     frame.on_backdrop(shelf.presets[shelf.chosen.to_u64()])
 }
 
 /// Shows `frame`, sliding the glass over the original, and lets the user mark it up.
 /// On return `frame` holds the final pixels. Returns the `BS_PREVIEW_*` the user chose.
-pub fn review_frame(mut frame: bloodshot.domain.Frame, original: bloodshot.domain.Frame, mut markup: bloodshot.domain.Markup, mut shelf: BackdropShelf) -> i32 needs { MacSys } {
+pub fn review_frame(mut frame: anothershot.domain.Frame, original: anothershot.domain.Frame, mut markup: anothershot.domain.Markup, mut shelf: BackdropShelf) -> i32 needs { MacSys } {
     let marks: Vec<BsRect> = []
     for rect in markup.covers.rects {
         let left = rect.left.to_u64().to_f64()
@@ -48,8 +48,8 @@ pub fn review_frame(mut frame: bloodshot.domain.Frame, original: bloodshot.domai
     let strip = std.bytes.Bytes.new()
     for backdrop in shelf.presets { strip.push_bytes(backdrop.pixels) }
     let layout = BsBackdrops {
-        width: bloodshot.domain.BACKDROP_WIDTH,
-        height: bloodshot.domain.BACKDROP_HEIGHT,
+        width: anothershot.domain.BACKDROP_WIDTH,
+        height: anothershot.domain.BACKDROP_HEIGHT,
         count: shelf.presets.len().to_u32(),
         margin: frame.card_margin(),
         radius: frame.card_radius(),
@@ -86,9 +86,9 @@ pub fn review_frame(mut frame: bloodshot.domain.Frame, original: bloodshot.domai
     decision
 }
 
-priv fn apply_mark(mut markup: bloodshot.domain.Markup, mark: BsMark, frame: bloodshot.domain.Frame) needs { MacSys } {
-    let from = bloodshot.domain.Point { x: mark.from_x, y: mark.from_y }
-    let to = bloodshot.domain.Point { x: mark.to_x, y: mark.to_y }
+priv fn apply_mark(mut markup: anothershot.domain.Markup, mark: BsMark, frame: anothershot.domain.Frame) needs { MacSys } {
+    let from = anothershot.domain.Point { x: mark.from_x, y: mark.from_y }
+    let to = anothershot.domain.Point { x: mark.to_x, y: mark.to_y }
     if mark.tool != BS_TOOL_HIDE {
         markup.annotate(annotation_of(mark))
     } else if from.x == to.x && from.y == to.y {
@@ -98,21 +98,21 @@ priv fn apply_mark(mut markup: bloodshot.domain.Markup, mark: BsMark, frame: blo
     }
 }
 
-priv fn annotation_of(mark: BsMark) -> bloodshot.domain.Annotation needs { MacSys } {
-    let from = bloodshot.domain.Point { x: mark.from_x, y: mark.from_y }
-    let to = bloodshot.domain.Point { x: mark.to_x, y: mark.to_y }
+priv fn annotation_of(mark: BsMark) -> anothershot.domain.Annotation needs { MacSys } {
+    let from = anothershot.domain.Point { x: mark.from_x, y: mark.from_y }
+    let to = anothershot.domain.Point { x: mark.to_x, y: mark.to_y }
     let shape = if mark.tool == BS_TOOL_ARROW {
-        bloodshot.domain.Shape.Arrow { from, to }
+        anothershot.domain.Shape.Arrow { from, to }
     } else if mark.tool == BS_TOOL_BOX {
-        bloodshot.domain.Shape.Box { from, to }
+        anothershot.domain.Shape.Box { from, to }
     } else if mark.tool == BS_TOOL_SPOT {
-        bloodshot.domain.Shape.Spotlight { from, to }
+        anothershot.domain.Shape.Spotlight { from, to }
     } else if mark.tool == BS_TOOL_STEP {
-        bloodshot.domain.Shape.Step { at: from }
+        anothershot.domain.Shape.Step { at: from }
     } else {
-        bloodshot.domain.Shape.Text { at: from, text: typed_text() }
+        anothershot.domain.Shape.Text { at: from, text: typed_text() }
     }
-    bloodshot.domain.Annotation { shape, style: bloodshot.domain.Style { ink: mark.rgb, scale: mark.scale, filled: mark.filled != 0 } }
+    anothershot.domain.Annotation { shape, style: anothershot.domain.Style { ink: mark.rgb, scale: mark.scale, filled: mark.filled != 0 } }
 }
 
 priv fn typed_text() -> str needs { MacSys } {
@@ -128,7 +128,7 @@ priv struct MarkLayer {
     text: str
 }
 
-priv fn MarkLayer.of(markup: bloodshot.domain.Markup) -> MarkLayer {
+priv fn MarkLayer.of(markup: anothershot.domain.Markup) -> MarkLayer {
     let layer = MarkLayer { marks: [], text: "" }
     let steps: u32 = 0
     for annotation in markup.annotations {

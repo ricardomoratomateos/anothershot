@@ -1,4 +1,4 @@
-namespace bloodshot.domain
+namespace anothershot.domain
 
 priv fn ten_seconds() -> VideoEdit { VideoEdit.of(10.0, [Zoom { from: 2.0, to: 5.0, scale: 1.8 }], .Some(0)) }
 

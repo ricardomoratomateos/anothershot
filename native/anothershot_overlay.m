@@ -6,7 +6,7 @@
 #import <IOSurface/IOSurface.h>
 #import <QuartzCore/QuartzCore.h>
 
-#import "bloodshot_shared.h"
+#import "anothershot_shared.h"
 
 static const CGFloat BSMinSelection = 4.0;
 static const CGFloat BSMinWindowSide = 8.0;
@@ -107,7 +107,7 @@ static void BSTakeStill(NSScreen *screen, void (^finish)(BSStill *still)) {
                                          configuration:BSStillConfiguration(filter)
                                      completionHandler:^(CMSampleBufferRef sample, NSError *error) {
                                        BSStill *still = [[BSStill alloc] initWithSample:sample];
-                                       if (!still) NSLog(@"bloodshot: still: %@", error.localizedDescription);
+                                       if (!still) NSLog(@"anothershot: still: %@", error.localizedDescription);
                                        dispatch_async(dispatch_get_main_queue(), ^{
                                          finish(still);
                                          BSWake();
@@ -644,7 +644,7 @@ static NSArray<NSPanel *> *BSOverlays(void) {
 }
 
 static void BSMakeFilters(void) {
-    // Bloodshot is only left out of a filter if it has a window on screen when the filter is made.
+    // Anothershot is only left out of a filter if it has a window on screen when the filter is made.
     // The overlays serve, unseen, and the first capture finds them ready.
     NSArray<NSPanel *> *panels = BSOverlays();
     for (NSPanel *panel in panels) {
@@ -668,7 +668,7 @@ static void BSMakeFilters(void) {
         found |= application.processID == NSProcessInfo.processInfo.processIdentifier;
     }
     BSFilters = [NSMutableDictionary dictionary];
-    if (!found) NSLog(@"bloodshot: the screen cannot be frozen: %@", content ? @"Bloodshot is not listed" : @"no answer");
+    if (!found) NSLog(@"anothershot: the screen cannot be frozen: %@", content ? @"Anothershot is not listed" : @"no answer");
     if (!found) return;  // the overlay would be in its own picture
     for (NSScreen *screen in NSScreen.screens) {
         SCContentFilter *filter = BSDisplayFilter(content, BSDisplayOf(screen));

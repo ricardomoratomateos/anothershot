@@ -1,4 +1,4 @@
-namespace bloodshot.domain
+namespace anothershot.domain
 
 /// Text recognition scales large images down, and small text is lost. Taller images are read
 /// in bands of this many rows.

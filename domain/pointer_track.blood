@@ -1,4 +1,4 @@
-namespace bloodshot.domain
+namespace anothershot.domain
 
 pub const FRAMES_PER_SECOND: u64 = 60
 

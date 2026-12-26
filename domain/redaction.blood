@@ -1,4 +1,4 @@
-namespace bloodshot.domain
+namespace anothershot.domain
 
 /// Pixels added around recognised text so that no glyph edge stays visible.
 pub const REDACTION_PADDING: u32 = 4

@@ -1,4 +1,4 @@
-namespace bloodshot.domain
+namespace anothershot.domain
 
 test "rounds outwards and adds padding" {
     let rect = PixelRect.covering(BoundingBox { x: 10.6, y: 20.2, w: 5.1, h: 3.1 }, 100, 100)

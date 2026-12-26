@@ -1,4 +1,4 @@
-namespace bloodshot.infrastructure
+namespace anothershot.infrastructure
 
 @derive(Copy)
 pub struct NoHomeFolder {}
@@ -8,10 +8,10 @@ pub fn home_folder() -> str needs { std.sys.Env } fails { NoHomeFolder } {
     home
 }
 
-/// `Bloodshot-<local time>`, for files.
+/// `Anothershot-<local time>`, for files.
 pub fn capture_name() -> str needs { std.sys.Clock } fails { std.sys.IoError } {
     let now = std.sys.Clock.wall()
     let local = std.time.at_offset(now, std.sys.Clock.zone_offset(now)?)
     let stamp = std.time.format_civil(local, "%Y-%m-%d-%H%M%S")
-    "Bloodshot-$stamp"
+    "Anothershot-$stamp"
 }

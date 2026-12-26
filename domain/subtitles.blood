@@ -1,4 +1,4 @@
-namespace bloodshot.domain
+namespace anothershot.domain
 
 priv const LONGEST_LINE: u64 = 42
 priv const LONGEST_SHOWN: f64 = 5.0

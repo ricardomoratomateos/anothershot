@@ -1,4 +1,4 @@
-namespace bloodshot.domain
+namespace anothershot.domain
 
 priv const ZOOM_SCALE: f64 = 1.8
 priv const ZOOM_LEAD: f64 = 0.5

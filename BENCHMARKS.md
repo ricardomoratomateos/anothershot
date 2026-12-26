@@ -29,7 +29,7 @@ Size says nothing about features.
 
 | App | Version | Size |
 |---|---|---|
-| Bloodshot, with the video editor | 0.1.1 | 2.4 MB |
+| Anothershot, with the video editor | 0.2.0 | 2.4 MB |
 | Shottr | 1.10.0b | 7.3 MB |
 | Xnapper | 1.18.5 | 15.0 MB |
 | ksnip | 1.10.1 | 30.9 MB |

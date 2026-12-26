@@ -1,4 +1,4 @@
-namespace bloodshot.domain
+namespace anothershot.domain
 
 /// A line as a person reads it. Text recognition sometimes returns a Cyrillic or Greek letter for
 /// a Latin one of the same shape, which would hide a key from the detection rules.

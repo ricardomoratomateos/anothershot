@@ -1,4 +1,4 @@
-namespace bloodshot.domain
+namespace anothershot.domain
 
 test "the capture sits untouched in the middle of its card" {
     let frame = Frame.of(100, 80, Vec.filled(100 * 80 * 4, 255))?
