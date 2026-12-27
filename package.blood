@@ -1,6 +1,6 @@
 Package {
     name: "anothershot"
-    version: "0.2.0"
+    version: "0.2.1"
     entry: "anothershot.main"
     // No .Net, on purpose: captures never leave the device.
     caps: [.Fs, .Env, .Stdio, .Clock]

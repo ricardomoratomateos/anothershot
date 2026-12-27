@@ -164,14 +164,15 @@ fn review(move frame: anothershot.domain.Frame, mut shelf: anothershot.infrastru
     let rects: Vec<anothershot.domain.PixelRect> = []
     for redaction in anothershot.application.redact_capture(mut frame)? { rects.push(redaction.rect) }
     let markup = anothershot.domain.Markup.new(move rects)
-    let decision = anothershot.infrastructure.review_frame(mut frame, original, mut markup, mut shelf)
+    let name = anothershot.infrastructure.capture_name()?
+    let decision = anothershot.infrastructure.review_frame(mut frame, original, mut markup, mut shelf, name)
     if decision == anothershot.infrastructure.BS_PREVIEW_COPY {
         let png = anothershot.infrastructure.encode_png(shelf.finish(move frame))?
         if anothershot.infrastructure.MacSys.clipboard_write_png(png) != 1 {
             fail OutputFailed { step: "copying to the clipboard" }
         }
     } else if decision == anothershot.infrastructure.BS_PREVIEW_SAVE {
-        let path = "${anothershot.infrastructure.home_folder()?}/Desktop/${anothershot.infrastructure.capture_name()?}.png"
+        let path = "${anothershot.infrastructure.home_folder()?}/Desktop/$name.png"
         std.sys.Fs.write(path, anothershot.infrastructure.encode_png(shelf.finish(move frame))?)?
     } else if decision == anothershot.infrastructure.BS_PREVIEW_COPY_TEXT {
         if anothershot.infrastructure.MacSys.clipboard_write_text(anothershot.application.read_text(frame)?) != 1 {

@@ -1167,6 +1167,13 @@ static const size_t BSPaletteCount = sizeof BSPalette / sizeof BSPalette[0];
 static const double BSScales[] = {0.7, 1.0, 1.6};
 
 @interface BSPreviewWindow : NSWindow <NSWindowDelegate, NSTextFieldDelegate>
+@property(nonatomic, strong) NSDate *renderAt;    // when the changed picture is offered again. nil = nothing changed
+@property(nonatomic, strong) NSData *offered;     // the finished picture, a PNG. nil = not ready
+@property(nonatomic, copy) NSString *offeredName;
+@property(nonatomic) NSInteger clipboardCount;    // the clipboard while it is still ours, or -1
+@property(nonatomic) BOOL clipboardLost;          // the user copied something else
+@property(nonatomic) uint32_t hiddenCount;
+@property(nonatomic, strong) NSButton *handle;    // the picture is dragged from here
 @property(nonatomic) int32_t decision;
 @property(nonatomic) BOOL done;
 @property(nonatomic) BsMark mark;
@@ -1195,6 +1202,9 @@ static const double BSScales[] = {0.7, 1.0, 1.6};
 @property(nonatomic, strong) CALayer *card;
 @property(nonatomic, copy) NSArray<NSButton *> *swatches;  // the first one is "none"
 - (void)showBackdrop:(int32_t)index;
+- (void)pictureChanged;
+- (void)showStatus;
+- (BOOL)ownsClipboard;
 - (void)pickBackdrop:(NSButton *)sender;
 - (void)finish:(int32_t)decision;
 - (void)copyCapture:(id)sender;
@@ -1220,7 +1230,26 @@ static const double BSScales[] = {0.7, 1.0, 1.6};
 
 static NSString *const BSToolKeys = @"harnts";  // in BS_TOOL_* order
 
+static NSString *BSHiddenLabel(uint32_t count, BOOL copied) {
+    NSString *text = count == 0 ? @"No secrets hidden" : count == 1 ? @"1 secret hidden"
+                                : [NSString stringWithFormat:@"%u secrets hidden", count];
+    return copied ? [text stringByAppendingString:@", copied"] : text;
+}
+
 @implementation BSPreviewWindow
+// The old picture must not leave the window any more. The new one is made once the user pauses.
+- (void)pictureChanged {
+    self.offered = nil;
+    self.handle.enabled = NO;
+    self.renderAt = [NSDate dateWithTimeIntervalSinceNow:0.2];
+}
+- (BOOL)ownsClipboard {
+    return self.clipboardCount >= 0 && NSPasteboard.generalPasteboard.changeCount == self.clipboardCount;
+}
+- (void)showStatus {
+    self.label.stringValue = BSHiddenLabel(self.hiddenCount, [self ownsClipboard]);
+    self.label.textColor = self.hiddenCount == 0 ? NSColor.systemOrangeColor : NSColor.labelColor;
+}
 - (BOOL)canBecomeKeyWindow {
     return YES;
 }
@@ -1531,6 +1560,7 @@ static NSString *const BSToolKeys = @"harnts";  // in BS_TOOL_* order
 }
 - (void)showBackdrop:(int32_t)index {
     self.backdrop = index;
+    [self pictureChanged];
     self.card.contents = index < 0 ? nil : self.backdropImages[(NSUInteger)index];  // cross-fades
     for (NSButton *swatch in self.swatches) {
         const BOOL chosen = swatch.tag == index;
@@ -1635,11 +1665,67 @@ static NSString *const BSToolKeys = @"harnts";  // in BS_TOOL_* order
 }
 @end
 
-static NSString *BSHiddenLabel(uint32_t count) {
-    if (count == 0) return @"No secrets hidden";
-    if (count == 1) return @"1 secret hidden";
-    return [NSString stringWithFormat:@"%u secrets hidden", count];
+// Drags the finished picture out as a file, like the thumbnail macOS shows after a screenshot.
+@interface BSDragHandle : BSPill <NSDraggingSource>
+@property(nonatomic) NSPoint pressed;
+@end
+
+@implementation BSDragHandle
+- (BOOL)mouseDownCanMoveWindow {
+    return NO;
 }
+- (void)resetCursorRects {
+    [self addCursorRect:self.bounds cursor:NSCursor.openHandCursor];
+}
+- (void)mouseDown:(NSEvent *)event {
+    self.pressed = event.locationInWindow;
+}
+- (void)mouseUp:(NSEvent *)event {
+    (void)event;
+}
+- (void)mouseDragged:(NSEvent *)event {
+    BSPreviewWindow *window = (BSPreviewWindow *)self.window;
+    const NSPoint at = event.locationInWindow;
+    if (!window.offered || window.done || hypot(at.x - self.pressed.x, at.y - self.pressed.y) < 4) return;
+    // A real file, because terminals and browsers want one. It outlives the window, and macOS
+    // empties this folder by itself.
+    NSURL *folder = [[NSURL fileURLWithPath:NSTemporaryDirectory()] URLByAppendingPathComponent:@"Anothershot"];
+    [NSFileManager.defaultManager createDirectoryAtURL:folder withIntermediateDirectories:YES attributes:nil error:nil];
+    NSURL *file = [folder URLByAppendingPathComponent:[window.offeredName stringByAppendingPathExtension:@"png"]];
+    if (![window.offered writeToURL:file atomically:YES]) return;
+
+    NSImage *picture = [[NSImage alloc] initWithData:window.offered];
+    const CGFloat fit = MIN(1, 180 / MAX(1, MAX(picture.size.width, picture.size.height)));
+    const NSSize size = NSMakeSize(MAX(1, picture.size.width * fit), MAX(1, picture.size.height * fit));
+    const NSPoint here = [self convertPoint:at fromView:nil];
+    NSDraggingItem *item = [[NSDraggingItem alloc] initWithPasteboardWriter:file];
+    [item setDraggingFrame:NSMakeRect(here.x - size.width / 2, here.y - size.height / 2, size.width, size.height) contents:picture];
+    [self beginDraggingSessionWithItems:@[ item ] event:event source:self];
+}
+- (NSDragOperation)draggingSession:(NSDraggingSession *)session sourceOperationMaskForDraggingContext:(NSDraggingContext)context {
+    (void)session;
+    (void)context;
+    return NSDragOperationCopy;
+}
+// The review floats over everything, so it steps aside: the drop may go right behind it.
+- (void)draggingSession:(NSDraggingSession *)session willBeginAtPoint:(NSPoint)point {
+    (void)session;
+    (void)point;
+    self.window.ignoresMouseEvents = YES;
+    self.window.animator.alphaValue = 0.12;
+}
+- (void)draggingSession:(NSDraggingSession *)session endedAtPoint:(NSPoint)point operation:(NSDragOperation)operation {
+    (void)session;
+    (void)point;
+    BSPreviewWindow *window = (BSPreviewWindow *)self.window;
+    window.ignoresMouseEvents = NO;
+    if (operation != NSDragOperationNone) {
+        [window finish:BS_PREVIEW_DROPPED];
+    } else {
+        window.animator.alphaValue = 1;
+    }
+}
+@end
 
 static NSButton *BSKeyPill(NSString *title, BSPillStyle style, NSString *key, NSEventModifierFlags modifiers, id target, SEL action) {
     BSPill *button = BSMakePill(title, nil, style, target, action);
@@ -1836,9 +1922,8 @@ static BSPreviewWindow *BSCreatePreview(CGImageRef image, uint32_t hidden, NSRec
     const CGFloat margin = 20;
     const CGFloat gap = 8;
 
-    NSTextField *label = [NSTextField labelWithString:BSHiddenLabel(hidden)];
+    NSTextField *label = [NSTextField labelWithString:BSHiddenLabel(hidden, YES)];  // the longest it gets
     label.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
-    label.textColor = hidden == 0 ? NSColor.systemOrangeColor : NSColor.labelColor;
     label.lineBreakMode = NSLineBreakByTruncatingTail;
     [label sizeToFit];
     // Room for any later count.
@@ -1856,7 +1941,13 @@ static BSPreviewWindow *BSCreatePreview(CGImageRef image, uint32_t hidden, NSRec
     NSButton *copy = BSKeyPill(@"Copy  ↩", BSPillRed, @"\r", 0, window, @selector(copyCapture:));
     NSButton *text = BSRoundPill(@"text.viewfinder", @"Copy text (⌘T)", BSPillPlain, window, @selector(copyText:));
     NSButton *pin = BSRoundPill(@"pin", @"Pin on screen (⌘P)", BSPillPlain, window, @selector(pinCapture:));
-    NSArray<NSButton *> *buttons = @[ text, pin, discard, save, copy ];  // copy is outermost
+    BSDragHandle *handle = [[BSDragHandle alloc] init];
+    [handle showTitle:@"Drag" symbol:@"photo" style:BSPillOn];
+    [handle setFrameSize:handle.intrinsicContentSize];
+    handle.refusesFirstResponder = YES;
+    handle.toolTip = @"Drag the capture into another app";
+    window.handle = handle;
+    NSArray<NSButton *> *buttons = @[ handle, text, pin, discard, save, copy ];  // copy is outermost
     CGFloat buttonsWidth = gap * (buttons.count - 1);
     for (NSButton *button in buttons) buttonsWidth += button.frame.size.width;
 
@@ -1963,6 +2054,9 @@ static BSPreviewWindow *BSCreatePreview(CGImageRef image, uint32_t hidden, NSRec
     *outPicture = picture;
     window.picture = picture;
     window.label = label;
+    window.hiddenCount = hidden;
+    window.clipboardCount = -1;
+    [window showStatus];
     [stage addSubview:shadow];
 
     [label setFrameOrigin:NSMakePoint(margin, floor((barHeight - label.frame.size.height) / 2))];
@@ -2164,7 +2258,15 @@ int32_t bs_review_wait(BsMark *mark) {
     if (!BSReview || !mark) return BS_PREVIEW_DISCARD;
     @autoreleasepool {
         while (!BSReview.done && !BSPendingQuit) {
-            BSPump(NSDate.distantFuture);
+            NSDate *due = BSReview.renderAt;
+            if (due && due.timeIntervalSinceNow <= 0) {
+                if (NSEvent.pressedMouseButtons == 0) {
+                    BSReview.renderAt = nil;
+                    return BS_PREVIEW_RENDER;
+                }
+                due = BSReview.renderAt = [NSDate dateWithTimeIntervalSinceNow:0.1];  // not under a stroke
+            }
+            BSPump(due ?: NSDate.distantFuture);
             if (BSPendingCapture) {  // One review at a time: bring this one back instead.
                 BSPendingCapture = 0;
                 BSActivate();
@@ -2210,8 +2312,39 @@ int32_t bs_review_update(const uint8_t *after, size_t after_len, uint32_t width,
         BSReview.picture.contents = (__bridge id)image;
         CGImageRelease(image);
         [BSReview showItems:items];
-        BSReview.label.stringValue = BSHiddenLabel(hidden_count);
-        BSReview.label.textColor = hidden_count == 0 ? NSColor.systemOrangeColor : NSColor.labelColor;
+        BSReview.hiddenCount = hidden_count;
+        [BSReview showStatus];
+        [BSReview pictureChanged];
+        return 1;
+    }
+}
+
+int32_t bs_review_backdrop(void) {
+    return BSReview ? BSReview.backdrop : -1;
+}
+
+static BOOL BSIsPNG(const uint8_t *png, size_t len) {
+    static const uint8_t signature[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
+    return png && len > sizeof signature && memcmp(png, signature, sizeof signature) == 0;
+}
+
+int32_t bs_review_offer(const uint8_t *png, size_t png_len, const uint8_t *name, size_t name_len) {
+    if (!BSReview || !BSIsPNG(png, png_len)) return 0;
+    @autoreleasepool {
+        BSPreviewWindow *window = BSReview;
+        window.offeredName = BSPath(name, name_len);
+        if (window.offeredName.length == 0) return 0;
+        window.offered = [NSData dataWithBytes:png length:png_len];
+        window.handle.enabled = YES;
+        if (window.clipboardCount >= 0 && ![window ownsClipboard]) window.clipboardLost = YES;
+        if (!window.clipboardLost) {
+            NSPasteboard *pasteboard = NSPasteboard.generalPasteboard;
+            // Nobody asked for this copy, so it does not travel to the user's other devices.
+            [pasteboard prepareForNewContentsWithOptions:NSPasteboardContentsCurrentHostOnly];
+            const BOOL copied = [pasteboard setData:window.offered forType:NSPasteboardTypePNG];
+            window.clipboardCount = copied ? pasteboard.changeCount : -1;
+        }
+        [window showStatus];
         return 1;
     }
 }
@@ -2221,6 +2354,8 @@ int32_t bs_review_close(void) {
     @autoreleasepool {
         BSPreviewWindow *window = BSReview;
         BSReview = nil;
+        const BOOL discarded = !window.done || window.decision == BS_PREVIEW_DISCARD;
+        if (discarded && [window ownsClipboard]) [NSPasteboard.generalPasteboard clearContents];
         window.done = YES;
         [window orderOut:nil];
         [window close];
@@ -2401,8 +2536,7 @@ int32_t bs_clipboard_write_text(const uint8_t *text, size_t len) {
 }
 
 int32_t bs_clipboard_write_png(const uint8_t *png, size_t len) {
-    static const uint8_t signature[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
-    if (!png || len <= sizeof signature || memcmp(png, signature, sizeof signature) != 0) return 0;
+    if (!BSIsPNG(png, len)) return 0;
     @autoreleasepool {
         NSData *data = [NSData dataWithBytes:png length:len];
         if (!data) return 0;

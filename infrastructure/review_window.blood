@@ -37,8 +37,9 @@ pub fn BackdropShelf.finish(shelf: BackdropShelf, move frame: anothershot.domain
 }
 
 /// Shows `frame`, sliding the glass over the original, and lets the user mark it up.
+/// While it is open, the picture as it stands is on the clipboard and can be dragged out, as `name`.
 /// On return `frame` holds the final pixels. Returns the `BS_PREVIEW_*` the user chose.
-pub fn review_frame(mut frame: anothershot.domain.Frame, original: anothershot.domain.Frame, mut markup: anothershot.domain.Markup, mut shelf: BackdropShelf) -> i32 needs { MacSys } {
+pub fn review_frame(mut frame: anothershot.domain.Frame, original: anothershot.domain.Frame, mut markup: anothershot.domain.Markup, mut shelf: BackdropShelf, name: str) -> i32 needs { MacSys } {
     let marks: Vec<BsRect> = []
     for rect in markup.covers.rects {
         let left = rect.left.to_u64().to_f64()
@@ -62,6 +63,11 @@ pub fn review_frame(mut frame: anothershot.domain.Frame, original: anothershot.d
     while open {
         let mark = BsMark { from_x: 0.0, from_y: 0.0, to_x: 0.0, to_y: 0.0, scale: 1.0, tool: BS_TOOL_HIDE, number: 0, rgb: 0, filled: 0, index: 0, text_len: 0 }
         decision = MacSys.review_wait(mut mark)
+        if decision == BS_PREVIEW_RENDER {
+            shelf.chosen = MacSys.review_backdrop()
+            let _ = offer(annotated(frame, markup), shelf, name)
+            continue
+        }
         if decision == BS_PREVIEW_UNDO {
             markup.undo()
         } else if decision == BS_PREVIEW_DELETE {
@@ -80,10 +86,24 @@ pub fn review_frame(mut frame: anothershot.domain.Frame, original: anothershot.d
         }
     }
     shelf.chosen = MacSys.review_close()
-    let layer = MarkLayer.of(markup)
-    let stroke = frame.stroke_width()
-    let _ = MacSys.draw_marks(mut frame.pixels, frame.width, frame.height, layer.marks, layer.text, stroke)
+    frame = annotated(frame, markup)
     decision
+}
+
+priv fn annotated(frame: anothershot.domain.Frame, markup: anothershot.domain.Markup) -> anothershot.domain.Frame needs { MacSys } {
+    let drawn = frame.clone()
+    let layer = MarkLayer.of(markup)
+    let _ = MacSys.draw_marks(mut drawn.pixels, drawn.width, drawn.height, layer.marks, layer.text, frame.stroke_width())
+    drawn
+}
+
+/// `false` when the picture cannot be encoded: copying it from the window reports why.
+priv fn offer(move frame: anothershot.domain.Frame, shelf: BackdropShelf, name: str) -> bool needs { MacSys } {
+    try {
+        MacSys.review_offer(encode_png(shelf.finish(move frame))?, name) == 1
+    } catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => false,
+    }
 }
 
 priv fn apply_mark(mut markup: anothershot.domain.Markup, mark: BsMark, frame: anothershot.domain.Frame) needs { MacSys } {

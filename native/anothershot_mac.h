@@ -13,17 +13,19 @@ typedef struct { double x, y, w, h; } BsRect;
 // Events returned by bs_next_event.
 enum { BS_EVENT_CAPTURE = 1, BS_EVENT_QUIT = 2, BS_EVENT_CAPTURE_WINDOW = 3, BS_EVENT_CAPTURE_SCREEN = 4,
        BS_EVENT_CAPTURE_SCROLL = 5, BS_EVENT_RECORD = 6 };
-// What the user did in the review window. Up to PIN they are final; the others keep it open.
+// What happened in the review window. Up to DROPPED they are final; the others keep it open.
 enum {
     BS_PREVIEW_DISCARD = 0,
     BS_PREVIEW_COPY = 1,
     BS_PREVIEW_SAVE = 2,
     BS_PREVIEW_COPY_TEXT = 3,
     BS_PREVIEW_PIN = 4,
-    BS_PREVIEW_MARK = 5,
-    BS_PREVIEW_UNDO = 6,
-    BS_PREVIEW_EDIT = 7,   // replaces annotation `index` with the mark
-    BS_PREVIEW_DELETE = 8  // removes annotation `index`
+    BS_PREVIEW_DROPPED = 5,  // dragged into another app
+    BS_PREVIEW_MARK = 6,
+    BS_PREVIEW_UNDO = 7,
+    BS_PREVIEW_EDIT = 8,    // replaces annotation `index` with the mark
+    BS_PREVIEW_DELETE = 9,  // removes annotation `index`
+    BS_PREVIEW_RENDER = 10  // the picture changed and settled: bs_review_offer is due
 };
 enum { BS_TOOL_HIDE = 0, BS_TOOL_ARROW = 1, BS_TOOL_BOX = 2, BS_TOOL_STEP = 3, BS_TOOL_TEXT = 4, BS_TOOL_SPOT = 5 };
 
@@ -134,7 +136,13 @@ int32_t bs_review_update(const uint8_t *after, size_t after_len, uint32_t width,
 // Draws annotations into the image, exactly as the review shows them. 1 = ok.
 int32_t bs_draw_marks(uint8_t *rgba, size_t len, uint32_t width, uint32_t height, const BsMark *marks,
                       size_t mark_count, const uint8_t *text, size_t text_len, double stroke);
-// Returns the backdrop in use.
+// The backdrop in use: an index, or -1 for none.
+int32_t bs_review_backdrop(void);
+// The finished picture, as a PNG, and its name without extension. It goes to the clipboard of this
+// Mac only, unless the user copied something else since the last offer, and it can be dragged out.
+// 1 = ok.
+int32_t bs_review_offer(const uint8_t *png, size_t png_len, const uint8_t *name, size_t name_len);
+// Discarding also takes the offered picture off the clipboard. Returns the backdrop in use.
 int32_t bs_review_close(void);
 
 // Keeps the image floating above other windows. Drag to move, double-click or Esc to close. 1 = ok.

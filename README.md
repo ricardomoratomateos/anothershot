@@ -38,6 +38,8 @@ While you pick an area the screen is frozen, so menus and videos stay put, and a
 
 For a scrolling area, select only the part that moves, scroll down slowly and press `↩`. Fixed headers and footers appear once.
 
+The capture is on the clipboard as soon as the review window opens, with its secrets already hidden: just paste it. Drag the **Drag** button to drop it into another app as a file. Both follow whatever you change in the window, and that automatic copy stays on this Mac.
+
 In the review window:
 
 - Click a glass pane to remove it. Drag to hide anything else (`H`).
@@ -45,7 +47,7 @@ In the review window:
 - Pick a colour and a size. Text can sit on a label or straight on the capture.
 - Click an annotation to select it, then drag it, restyle it or press `⌫` to delete it. Double-click a text to rewrite it.
 - `←` and `→` change the backdrop.
-- `↩` copies, `⌘S` saves to the Desktop and `esc` discards.
+- `↩` copies and closes, `⌘S` saves to the Desktop and `esc` discards, which also clears the automatic copy.
 - `⌘T` copies the text of the capture, without the hidden parts.
 - `⌘P` pins the capture above your other windows. Double-click it to close it.
 

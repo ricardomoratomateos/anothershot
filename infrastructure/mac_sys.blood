@@ -6,10 +6,12 @@ pub const BS_PREVIEW_COPY: i32 = 1
 pub const BS_PREVIEW_SAVE: i32 = 2
 pub const BS_PREVIEW_COPY_TEXT: i32 = 3
 pub const BS_PREVIEW_PIN: i32 = 4
-pub const BS_PREVIEW_MARK: i32 = 5
-pub const BS_PREVIEW_UNDO: i32 = 6
-pub const BS_PREVIEW_EDIT: i32 = 7
-pub const BS_PREVIEW_DELETE: i32 = 8
+pub const BS_PREVIEW_DROPPED: i32 = 5
+pub const BS_PREVIEW_MARK: i32 = 6
+pub const BS_PREVIEW_UNDO: i32 = 7
+pub const BS_PREVIEW_EDIT: i32 = 8
+pub const BS_PREVIEW_DELETE: i32 = 9
+pub const BS_PREVIEW_RENDER: i32 = 10
 
 pub const BS_TOOL_HIDE: i32 = 0
 pub const BS_TOOL_ARROW: i32 = 1
@@ -291,6 +293,8 @@ pub extern service MacSys {
     fn review_text(mut out: [u8]) -> u64 = "bs_review_text"
     fn draw_marks(mut rgba: [u8], width: u32, height: u32, marks: [BsMark], text: [u8], stroke: f64) -> i32 = "bs_draw_marks"
     fn review_update(after: [u8], width: u32, height: u32, hidden_count: u32, marks: [BsMark], text: [u8]) -> i32 = "bs_review_update"
+    fn review_backdrop() -> i32 = "bs_review_backdrop"
+    fn review_offer(png: [u8], name: [u8]) -> i32 = "bs_review_offer"
     fn review_close() -> i32 = "bs_review_close"
     fn pin_image(rgba: [u8], width: u32, height: u32) -> i32 = "bs_pin_image"
     fn window_list(mut out: [u8]) -> u64 = "bs_window_list"
