@@ -1,6 +1,16 @@
 #!/bin/sh
-# Builds dist/Anothershot.app. Set SIGN_IDENTITY to sign with a certificate instead of ad hoc.
+# Builds dist/Anothershot.app and its disk image. Set SIGN_IDENTITY to sign with a certificate instead of ad hoc.
+# Set NOTARY_PROFILE too, a keychain profile of notarytool, to have Apple check the disk image.
 set -eu
+identity=${SIGN_IDENTITY:--}
+profile=${NOTARY_PROFILE:-}
+if [ -n "$profile" ] && [ "$identity" = - ]; then
+    echo "NOTARY_PROFILE needs SIGN_IDENTITY: Apple does not check ad hoc signatures" >&2
+    exit 1
+fi
+# Apple asks for a trusted timestamp, and an ad hoc signature cannot have one.
+timestamp=--timestamp
+[ "$identity" != - ] || timestamp=--timestamp=none
 cd "$(dirname "$0")/.."
 app=dist/Anothershot.app
 work=$(mktemp -d)
@@ -21,7 +31,7 @@ for size in 16 32 128 256; do
 done
 iconutil -c icns "$work/Anothershot.iconset" -o "$app/Contents/Resources/Anothershot.icns"
 
-codesign --force --options runtime --entitlements packaging/entitlements.plist --sign "${SIGN_IDENTITY:--}" "$app"
+codesign --force --options runtime "$timestamp" --entitlements packaging/entitlements.plist --sign "$identity" "$app"
 codesign --verify --strict "$app"
 echo "built $app"
 
@@ -31,4 +41,10 @@ cp -R "$app" "$work/disk/"
 ln -s /Applications "$work/disk/Applications"
 rm -f dist/Anothershot.dmg
 hdiutil create -quiet -volname Anothershot -srcfolder "$work/disk" -fs APFS -format ULMO dist/Anothershot.dmg
+if [ -n "$profile" ]; then
+    codesign --force "$timestamp" --sign "$identity" dist/Anothershot.dmg
+    xcrun notarytool submit dist/Anothershot.dmg --keychain-profile "$profile" --wait
+    xcrun stapler staple dist/Anothershot.dmg
+    spctl --assess --type open --context context:primary-signature --verbose dist/Anothershot.dmg
+fi
 echo "built dist/Anothershot.dmg"
