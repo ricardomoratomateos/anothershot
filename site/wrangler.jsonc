@@ -1,0 +1,9 @@
+{
+  // Static site, no code. Publish by hand: npx wrangler deploy
+  "$schema": "https://unpkg.com/wrangler/config-schema.json",
+  "name": "anothershot",
+  "compatibility_date": "2026-12-19",
+  "assets": { "directory": "./public", "not_found_handling": "404-page" },
+  "routes": [{ "pattern": "anothershot.0311b.com", "custom_domain": true }],
+  "workers_dev": false
+}

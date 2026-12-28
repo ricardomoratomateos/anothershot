@@ -10,3 +10,5 @@
 /CLAUDE.local.md
 .DS_Store
 /dist/
+/site/.wrangler/
+/.site-dev.log
