@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Anothershot, a free screenshot tool for Mac</title>
-<meta name="description" content="Captures, records and edits, and hides your API keys before you share. Free, open source and 2.4 MB.">
+<meta name="description" content="Takes screenshots, records your screen and hands you the video already edited. Free, open source and 2.4 MB.">
 <link rel="canonical" href="https://anothershot.0311b.com/">
 <meta name="theme-color" content="#da1c38">
 <link rel="icon" href="/favicon.png">
@@ -46,8 +46,38 @@
 
 <section class="cream">
   <div class="wrap">
-    <h2>It hides your API keys</h2>
-    <p class="lead">Keys, tokens, passwords and emails are covered before you paste. It finds them on your Mac, and nothing is sent anywhere.</p>
+    <h2>The video edits itself</h2>
+    <p class="lead">Stop recording and it is already cut like a demo: the camera goes in where you click and follows the pointer.</p>
+    <video class="frame demo" muted loop playsinline controls preload="none" poster="/img/demo.jpg" width="1600" height="900" src="/video/demo.mp4" aria-label="A recording made with Anothershot. The camera zooms in on each click"></video>
+    <div class="editor">
+      <img src="/img/editor.webp" loading="lazy" width="2000" height="1371" alt="The Anothershot video editor, with a timeline, zoom blocks and backdrops">
+      <div>
+        <h3>Or change everything</h3>
+        <p>Cut, speed up, move the zooms. Add your camera, subtitles, texts and arrows. Remove every silence with one button.</p>
+        <p>Save an MP4 or a GIF, in 16:9, square or vertical.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="lilac">
+  <div class="wrap">
+    <h2>Four shortcuts</h2>
+    <p class="lead">The numbers your Mac already uses, with <kbd>⌥</kbd> instead of <kbd>⌘</kbd>.</p>
+    <dl class="keys">
+      <div><dt><kbd>⌥</kbd><kbd>⇧</kbd><kbd>3</kbd></dt><dd>The whole screen</dd></div>
+      <div><dt><kbd>⌥</kbd><kbd>⇧</kbd><kbd>4</kbd></dt><dd>An area, or a window if you press space</dd></div>
+      <div><dt><kbd>⌥</kbd><kbd>⇧</kbd><kbd>5</kbd></dt><dd>A video, until you press it again</dd></div>
+      <div><dt><kbd>⌥</kbd><kbd>⇧</kbd><kbd>6</kbd></dt><dd>Something longer than the screen, while you scroll</dd></div>
+    </dl>
+    <p>Then add arrows, boxes, numbered steps, text or a spotlight. The capture is already on the clipboard.</p>
+  </div>
+</section>
+
+<section class="cream">
+  <div class="wrap">
+    <h2>Every shot comes out pretty</h2>
+    <p class="lead">A backdrop, round corners and a shadow, before you touch anything. API keys and passwords come out covered too, and nothing leaves your Mac.</p>
     <figure class="compare frame">
       <img class="after" src="/img/dusk.webp" width="1800" height="1010" alt="The same window after Anothershot: the API key is under frosted glass and the capture sits on a colour backdrop">
       <div class="before"><img src="/img/before.webp" width="1800" height="900" alt="A window with a chart and an API key in plain sight"></div>
@@ -76,48 +106,6 @@
   </div>
 </section>
 
-<section class="lilac">
-  <div class="wrap">
-    <h2>Four shortcuts</h2>
-    <p class="lead">The numbers your Mac already uses, with <kbd>⌥</kbd> instead of <kbd>⌘</kbd>.</p>
-    <dl class="keys">
-      <div><dt><kbd>⌥</kbd><kbd>⇧</kbd><kbd>3</kbd></dt><dd>The whole screen</dd></div>
-      <div><dt><kbd>⌥</kbd><kbd>⇧</kbd><kbd>4</kbd></dt><dd>An area, or a window if you press space</dd></div>
-      <div><dt><kbd>⌥</kbd><kbd>⇧</kbd><kbd>5</kbd></dt><dd>A video, until you press it again</dd></div>
-      <div><dt><kbd>⌥</kbd><kbd>⇧</kbd><kbd>6</kbd></dt><dd>Something longer than the screen, while you scroll</dd></div>
-    </dl>
-    <p>Then add arrows, boxes, numbered steps, text or a spotlight. The capture is already on the clipboard.</p>
-  </div>
-</section>
-
-<section class="night">
-  <div class="wrap">
-    <h2>The video edits itself</h2>
-    <p class="lead">Stop recording and it is already cut like a demo: the camera goes in where you click and follows the pointer.</p>
-    <video class="frame demo" muted loop playsinline controls preload="none" poster="/img/demo.jpg" width="1600" height="900" src="/video/demo.mp4" aria-label="A recording made with Anothershot. The camera zooms in on each click"></video>
-    <div class="editor">
-      <img src="/img/editor.webp" loading="lazy" width="2000" height="1371" alt="The Anothershot video editor, with a timeline, zoom blocks and backdrops">
-      <div>
-        <h3>Or change everything</h3>
-        <p>Cut, speed up, move the zooms. Add your camera, subtitles, texts and arrows. Remove every silence with one button.</p>
-        <p>Save an MP4 or a GIF, in 16:9, square or vertical.</p>
-      </div>
-    </div>
-  </div>
-</section>
-
-<section class="cream">
-  <div class="wrap">
-    <h2>Your agent can look too</h2>
-    <p class="lead">Connect it to Claude Code, or to anything that speaks MCP. It can capture a window and record a demo, and it gets the picture with the keys already covered.</p>
-    <div class="command">
-      <code>claude mcp add anothershot -- /Applications/Anothershot.app/Contents/MacOS/anothershot mcp</code>
-      <button type="button" class="copy">Copy</button>
-    </div>
-    <p>Nobody reviews those pictures first, so a key it misses does reach the agent.</p>
-  </div>
-</section>
-
 <section class="red">
   <div class="wrap">
     <h2>2.4 MB, editor included</h2>
@@ -130,6 +118,18 @@
       <li class="s-snagit"><b>Snagit</b><i></i><span>470.9 MB</span></li>
     </ol>
     <p>Measured on 26 December 2026. Size says nothing about features, and some of those apps have more. <a href="https://github.com/ricardomoratomateos/anothershot/blob/main/BENCHMARKS.md">Versions, speed and how it was measured</a></p>
+  </div>
+</section>
+
+<section class="lilac">
+  <div class="wrap">
+    <h2>Your agent can look too</h2>
+    <p class="lead">Connect it to Claude Code, or to anything that speaks MCP. It can capture a window and record a demo, and it gets the picture with the keys already covered.</p>
+    <div class="command">
+      <code>claude mcp add anothershot -- /Applications/Anothershot.app/Contents/MacOS/anothershot mcp</code>
+      <button type="button" class="copy">Copy</button>
+    </div>
+    <p>Nobody reviews those pictures first, so a key it misses does reach the agent.</p>
   </div>
 </section>
 
