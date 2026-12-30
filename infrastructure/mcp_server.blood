@@ -76,7 +76,7 @@ priv fn agent_tools() -> Vec<mcp.Tool> fails { mcp.Error } {
 /// Serves until the client closes the pipe.
 pub fn serve_agents() needs { std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Fs, MacSys, MacInput, anothershot.application.TextRecognizer } fails { NoHomeFolder, mcp.Error, mcp.stdio.Error } {
     let catalog = mcp.Catalog.new(tools: agent_tools()?)?
-    let session = mcp.Session.new(mcp.Session.Config.new("anothershot", "0.2.1"), move catalog)?
+    let session = mcp.Session.new(mcp.Session.Config.new("anothershot", "0.3.0"), move catalog)?
     let runner = mcp.stdio.Runner.new()
     let recorder = AgentRecorder.new()?
     // Whatever ends the session, the recording is not lost.
