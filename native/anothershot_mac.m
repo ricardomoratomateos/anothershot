@@ -161,6 +161,7 @@ static void BSRequest(int32_t event) {
 
 @interface BSAppTarget : NSObject <NSMenuItemValidation>
 - (void)capture:(NSMenuItem *)sender;
+- (void)toggleCorner:(id)sender;
 - (void)toggleLogin:(id)sender;
 - (void)quit:(id)sender;
 @end
@@ -168,6 +169,10 @@ static void BSRequest(int32_t event) {
 @implementation BSAppTarget
 - (void)capture:(NSMenuItem *)sender {
     BSRequest((int32_t)sender.tag);
+}
+- (void)toggleCorner:(id)sender {
+    (void)sender;
+    BSToggleCorner();
 }
 - (void)toggleLogin:(id)sender {
     (void)sender;
@@ -181,6 +186,7 @@ static void BSRequest(int32_t event) {
 }
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     if (item.tag == BS_EVENT_RECORD) item.title = BSHotKeySink ? @"Stop recording ⌥⇧5" : @"Record ⌥⇧5";
+    if (item.action == @selector(toggleCorner:)) item.state = BSKeepsInCorner() ? NSControlStateValueOn : NSControlStateValueOff;
     if (item.action == @selector(toggleLogin:)) {
         item.state = SMAppService.mainAppService.status == SMAppServiceStatusEnabled ? NSControlStateValueOn
                                                                                      : NSControlStateValueOff;
@@ -282,11 +288,13 @@ static void BSCreateStatusItem(void) {
         item.tag = BSCommands[i].event;
     }
     [menu addItem:NSMenuItem.separatorItem];
+    NSMenuItem *corner = [menu addItemWithTitle:@"Keep captures in the corner" action:@selector(toggleCorner:) keyEquivalent:@""];
+    corner.target = BSTarget;
     if ([NSBundle.mainBundle.bundlePath hasSuffix:@".app"]) {
         NSMenuItem *login = [menu addItemWithTitle:@"Open at login" action:@selector(toggleLogin:) keyEquivalent:@""];
         login.target = BSTarget;
-        [menu addItem:NSMenuItem.separatorItem];
     }
+    [menu addItem:NSMenuItem.separatorItem];
     NSMenuItem *quit = [menu addItemWithTitle:@"Quit Anothershot" action:@selector(quit:) keyEquivalent:@""];
     quit.target = BSTarget;
     BSStatus.menu = menu;
@@ -1687,20 +1695,8 @@ static NSString *BSHiddenLabel(uint32_t count, BOOL copied) {
     BSPreviewWindow *window = (BSPreviewWindow *)self.window;
     const NSPoint at = event.locationInWindow;
     if (!window.offered || window.done || hypot(at.x - self.pressed.x, at.y - self.pressed.y) < 4) return;
-    // A real file, because terminals and browsers want one. It outlives the window, and macOS
-    // empties this folder by itself.
-    NSURL *folder = [[NSURL fileURLWithPath:NSTemporaryDirectory()] URLByAppendingPathComponent:@"Anothershot"];
-    [NSFileManager.defaultManager createDirectoryAtURL:folder withIntermediateDirectories:YES attributes:nil error:nil];
-    NSURL *file = [folder URLByAppendingPathComponent:[window.offeredName stringByAppendingPathExtension:@"png"]];
-    if (![window.offered writeToURL:file atomically:YES]) return;
-
-    NSImage *picture = [[NSImage alloc] initWithData:window.offered];
-    const CGFloat fit = MIN(1, 180 / MAX(1, MAX(picture.size.width, picture.size.height)));
-    const NSSize size = NSMakeSize(MAX(1, picture.size.width * fit), MAX(1, picture.size.height * fit));
-    const NSPoint here = [self convertPoint:at fromView:nil];
-    NSDraggingItem *item = [[NSDraggingItem alloc] initWithPasteboardWriter:file];
-    [item setDraggingFrame:NSMakeRect(here.x - size.width / 2, here.y - size.height / 2, size.width, size.height) contents:picture];
-    [self beginDraggingSessionWithItems:@[ item ] event:event source:self];
+    NSURL *file = BSTemporaryFile(window.offered, [window.offeredName stringByAppendingPathExtension:@"png"]);
+    if (file) BSDragFile(self, file, [[NSImage alloc] initWithData:window.offered], 180, event);
 }
 - (NSDragOperation)draggingSession:(NSDraggingSession *)session sourceOperationMaskForDraggingContext:(NSDraggingContext)context {
     (void)session;

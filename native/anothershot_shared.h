@@ -69,6 +69,16 @@ extern const NSTimeInterval BSRepaintDelay;
 void BSWarmOverlay(void);
 void BSWarmReader(void);
 BOOL BSEditorIsShown(void);
+// The picture of a movie at a moment, no larger than `side` pixels unless it is 0. NULL = failure.
+CGImageRef BSCreateMoviePicture(NSURL *file, double second, CGFloat side) CF_RETURNS_RETAINED;
+
+// Writes `data` where a drag can take it from. nil = failure.
+NSURL *BSTemporaryFile(NSData *data, NSString *name);
+// Starts dragging a file, with `picture` under the pointer, no larger than `side` points.
+void BSDragFile(NSView<NSDraggingSource> *source, NSURL *file, NSImage *picture, CGFloat side, NSEvent *event);
+// The setting "Keep captures in the corner". Turning it off empties the corner.
+BOOL BSKeepsInCorner(void);
+void BSToggleCorner(void);
 // An arrow, or a text on a label centred at its `from`, as the review draws them. `area` is where it
 // goes, from the top left. NULL = nothing to draw.
 CGImageRef BSCreateMarkImage(BsMark mark, NSString *text, CGFloat stroke, CGRect *area) CF_RETURNS_RETAINED;

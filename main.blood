@@ -114,6 +114,7 @@ fn record(mut shelf: anothershot.infrastructure.BackdropShelf) needs { std.sys.E
         if !files.record(name)? { return }
         let _ = shelf.refresh_wallpaper()
         if files.edit(name, shelf.presets)? is .Some(path) {
+            keep_file_in_corner(path)
             anothershot.infrastructure.MacSys.reveal_file(path)
             tell("Saved to the Desktop.")
         }
@@ -157,6 +158,17 @@ fn capture_and_review(mode: anothershot.infrastructure.CaptureMode, mut shelf: a
     }
 }
 
+/// The corner is a convenience: when it fails, the capture was copied or saved all the same.
+fn keep_in_corner(png: Vec<u8>, name: str) needs { anothershot.infrastructure.MacSys } {
+    if anothershot.infrastructure.MacSys.corner_enabled() == 0 { return }
+    let _ = anothershot.infrastructure.MacSys.corner_keep_png(png, name)
+}
+
+fn keep_file_in_corner(path: str) needs { anothershot.infrastructure.MacSys } {
+    if anothershot.infrastructure.MacSys.corner_enabled() == 0 { return }
+    let _ = anothershot.infrastructure.MacSys.corner_keep_file(path)
+}
+
 /// The path every capture mode shares: redact, preview, then copy or save.
 fn review(move frame: anothershot.domain.Frame, mut shelf: anothershot.infrastructure.BackdropShelf) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, anothershot.infrastructure.MacSys, anothershot.application.TextRecognizer } fails { OutputFailed, anothershot.infrastructure.NoHomeFolder, std.sys.IoError, image.Error, anothershot.application.RecognitionFailed, regex.Refused } {
     // Kept only while the review is open, so that the user can change what is hidden.
@@ -168,12 +180,16 @@ fn review(move frame: anothershot.domain.Frame, mut shelf: anothershot.infrastru
     let decision = anothershot.infrastructure.review_frame(mut frame, original, mut markup, mut shelf, name)
     if decision == anothershot.infrastructure.BS_PREVIEW_COPY {
         let png = anothershot.infrastructure.encode_png(shelf.finish(move frame))?
+        keep_in_corner(png, name)
         if anothershot.infrastructure.MacSys.clipboard_write_png(png) != 1 {
             fail OutputFailed { step: "copying to the clipboard" }
         }
     } else if decision == anothershot.infrastructure.BS_PREVIEW_SAVE {
         let path = "${anothershot.infrastructure.home_folder()?}/Desktop/$name.png"
         std.sys.Fs.write(path, anothershot.infrastructure.encode_png(shelf.finish(move frame))?)?
+        keep_file_in_corner(path)
+    } else if decision == anothershot.infrastructure.BS_PREVIEW_DROPPED {
+        keep_in_corner(anothershot.infrastructure.encode_png(shelf.finish(move frame))?, name)
     } else if decision == anothershot.infrastructure.BS_PREVIEW_COPY_TEXT {
         if anothershot.infrastructure.MacSys.clipboard_write_text(anothershot.application.read_text(frame)?) != 1 {
             fail OutputFailed { step: "copying the text" }

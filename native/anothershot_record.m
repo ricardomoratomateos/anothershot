@@ -1022,24 +1022,28 @@ int32_t bs_record_end(void) {
 
 #pragma mark - Movies
 
+CGImageRef BSCreateMoviePicture(NSURL *file, double second, CGFloat side) {
+    AVAssetImageGenerator *generator = [AVAssetImageGenerator assetImageGeneratorWithAsset:[AVURLAsset assetWithURL:file]];
+    generator.appliesPreferredTrackTransform = YES;
+    generator.requestedTimeToleranceBefore = kCMTimeZero;
+    generator.requestedTimeToleranceAfter = kCMTimeZero;
+    generator.maximumSize = CGSizeMake(side, side);
+    id image = BSAwait([NSDate dateWithTimeIntervalSinceNow:20], ^(BSFinish finish) {
+      [generator generateCGImageAsynchronouslyForTime:CMTimeMakeWithSeconds(second, 600)
+                                    completionHandler:^(CGImageRef picture, CMTime actual, NSError *error) {
+                                      (void)actual;
+                                      finish((__bridge id)picture, error);
+                                    }];
+    });
+    return (CGImageRef)CFBridgingRetain(image);
+}
+
 uint64_t bs_movie_frame(const uint8_t *path, size_t path_len, double second) {
     NSString *file = BSPath(path, path_len);
     if (!file || !isfinite(second) || second < 0) return 0;
     @autoreleasepool {
         [NSApplication sharedApplication];
-        AVURLAsset *asset = [AVURLAsset assetWithURL:[NSURL fileURLWithPath:file]];
-        AVAssetImageGenerator *generator = [AVAssetImageGenerator assetImageGeneratorWithAsset:asset];
-        generator.appliesPreferredTrackTransform = YES;
-        generator.requestedTimeToleranceBefore = kCMTimeZero;
-        generator.requestedTimeToleranceAfter = kCMTimeZero;
-        id image = BSAwait([NSDate dateWithTimeIntervalSinceNow:20], ^(BSFinish finish) {
-          [generator generateCGImageAsynchronouslyForTime:CMTimeMakeWithSeconds(second, 600)
-                                        completionHandler:^(CGImageRef picture, CMTime actual, NSError *error) {
-                                          (void)actual;
-                                          finish((__bridge id)picture, error);
-                                        }];
-        });
-        return BSStoreImage(image);
+        return BSStoreImage(CFBridgingRelease(BSCreateMoviePicture([NSURL fileURLWithPath:file], second, 0)));
     }
 }
 

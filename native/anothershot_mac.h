@@ -42,7 +42,7 @@ typedef struct {
 } BsMark;
 
 // Menu bar app (accessory policy), status item with "Capture area", "Capture window",
-// "Capture screen", "Capture scrolling area", "Record", "Open at login" (only inside an app bundle)
+// "Capture screen", "Capture scrolling area", "Record", "Keep captures in the corner", "Open at login" (only inside an app bundle)
 // and "Quit". Global hotkeys: Option+Shift+4 area, Option+Shift+3 screen, Option+Shift+5 record,
 // Option+Shift+6 scrolling area. Returns 1 on success, 0 if any hotkey is taken (the menu still works).
 int32_t bs_app_init(void);
@@ -147,6 +147,14 @@ int32_t bs_review_close(void);
 
 // Keeps the image floating above other windows. Drag to move, double-click or Esc to close. 1 = ok.
 int32_t bs_pin_image(const uint8_t *rgba, size_t len, uint32_t width, uint32_t height);
+
+// The corner of the screen, where finished captures and videos wait to be dragged into other apps.
+// Each has a cross to remove it. 1 = the user turned it on in the menu.
+int32_t bs_corner_enabled(void);
+// A finished picture, and its name without extension. 1 = ok.
+int32_t bs_corner_keep_png(const uint8_t *png, size_t png_len, const uint8_t *name, size_t name_len);
+// A picture or a movie that is already saved. 1 = ok.
+int32_t bs_corner_keep_file(const uint8_t *path, size_t path_len);
 
 // Screen recording, one at a time: setup, begin, wait, end.
 typedef struct {

@@ -51,6 +51,10 @@ In the review window:
 - `⌘T` copies the text of the capture, without the hidden parts.
 - `⌘P` pins the capture above your other windows. Double-click it to close it.
 
+### Keep captures in the corner
+
+Turn on **Keep captures in the corner** in the menu bar. What you copy, save or drag out then waits at the bottom right of the screen, with its secrets covered, and so do your videos. Drag a card into any app, as many times as you want, double-click it to open it, and click its cross to remove it. When there is no room for more, the oldest card leaves. Quitting Anothershot empties the corner; what you saved stays on the Desktop.
+
 ### Record the screen
 
 Press `⌥⇧5`, then drag an area, press `space` to pick a window or `↩` for the whole screen. Turn on what you want in the video and press `↩`:
