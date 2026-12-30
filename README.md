@@ -55,6 +55,10 @@ In the review window:
 
 Turn on **Keep captures in the corner** in the menu bar. What you copy, save or drag out then waits at the bottom right of the screen, with its secrets covered, and so do your videos. Drag a card into any app, as many times as you want, double-click it to open it, and click its cross to remove it. When there is no room for more, the oldest card leaves. Quitting Anothershot empties the corner; what you saved stays on the Desktop.
 
+### Dragged captures clean up after themselves
+
+Dragging a capture into an app leaves a copy in a temporary folder. Anothershot deletes those copies after a day. Change it, or delete them all at once, in **Delete dragged captures** in the menu bar. What you save on the Desktop is never touched.
+
 ### Record the screen
 
 Press `⌥⇧5`, then drag an area, press `space` to pick a window or `↩` for the whole screen. Turn on what you want in the video and press `↩`:

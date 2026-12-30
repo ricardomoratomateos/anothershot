@@ -42,7 +42,7 @@ typedef struct {
 } BsMark;
 
 // Menu bar app (accessory policy), status item with "Capture area", "Capture window",
-// "Capture screen", "Capture scrolling area", "Record", "Keep captures in the corner", "Open at login" (only inside an app bundle)
+// "Capture screen", "Capture scrolling area", "Record", "Keep captures in the corner", "Delete dragged captures", "Open at login" (only inside an app bundle)
 // and "Quit". Global hotkeys: Option+Shift+4 area, Option+Shift+3 screen, Option+Shift+5 record,
 // Option+Shift+6 scrolling area. Returns 1 on success, 0 if any hotkey is taken (the menu still works).
 int32_t bs_app_init(void);

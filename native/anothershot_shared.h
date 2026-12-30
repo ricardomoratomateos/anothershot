@@ -79,6 +79,11 @@ void BSDragFile(NSView<NSDraggingSource> *source, NSURL *file, NSImage *picture,
 // The setting "Keep captures in the corner". Turning it off empties the corner.
 BOOL BSKeepsInCorner(void);
 void BSToggleCorner(void);
+BOOL BSWaitsInCorner(NSURL *file);
+
+// Copies left by dragged captures: where they are, and the menu that says when they go.
+NSURL *BSCopiesFolder(void);
+void BSAddCopiesMenu(NSMenu *menu);
 // An arrow, or a text on a label centred at its `from`, as the review draws them. `area` is where it
 // goes, from the top left. NULL = nothing to draw.
 CGImageRef BSCreateMarkImage(BsMark mark, NSString *text, CGFloat stroke, CGRect *area) CF_RETURNS_RETAINED;

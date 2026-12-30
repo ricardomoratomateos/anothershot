@@ -13,7 +13,7 @@ Package {
     ffi: Ffi {
         symbols: ["bs_*"]
         macos: Link {
-            c_sources: ["native/anothershot_mac.m", "native/anothershot_overlay.m", "native/anothershot_record.m", "native/anothershot_editor.m", "native/anothershot_corner.m"]
+            c_sources: ["native/anothershot_mac.m", "native/anothershot_overlay.m", "native/anothershot_record.m", "native/anothershot_editor.m", "native/anothershot_corner.m", "native/anothershot_cleanup.m"]
             include_dirs: ["native"]
             c_flags: ["-std=c23", "-O2", "-fobjc-arc", "-Wall", "-Wextra"]
             frameworks: ["AppKit", "AVFoundation", "CoreImage", "CoreVideo", "ImageIO", "IOSurface", "Foundation", "Carbon", "CoreGraphics", "CoreMedia", "ScreenCaptureKit", "Vision", "QuartzCore", "ServiceManagement", "Speech"]

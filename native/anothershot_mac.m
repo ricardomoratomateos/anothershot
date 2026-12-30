@@ -290,6 +290,7 @@ static void BSCreateStatusItem(void) {
     [menu addItem:NSMenuItem.separatorItem];
     NSMenuItem *corner = [menu addItemWithTitle:@"Keep captures in the corner" action:@selector(toggleCorner:) keyEquivalent:@""];
     corner.target = BSTarget;
+    BSAddCopiesMenu(menu);
     if ([NSBundle.mainBundle.bundlePath hasSuffix:@".app"]) {
         NSMenuItem *login = [menu addItemWithTitle:@"Open at login" action:@selector(toggleLogin:) keyEquivalent:@""];
         login.target = BSTarget;

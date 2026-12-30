@@ -17,9 +17,9 @@ static const CGFloat BSCrossSide = 22;
 #pragma mark - Files
 
 NSURL *BSTemporaryFile(NSData *data, NSString *name) {
-    // A real file, because terminals and browsers want one. It outlives the app, and macOS
-    // empties this folder by itself.
-    NSURL *folder = [[NSURL fileURLWithPath:NSTemporaryDirectory()] URLByAppendingPathComponent:@"Anothershot"];
+    // A real file, because terminals and browsers want one. It outlives the drag;
+    // anothershot_cleanup.m deletes it later.
+    NSURL *folder = BSCopiesFolder();
     [NSFileManager.defaultManager createDirectoryAtURL:folder withIntermediateDirectories:YES attributes:nil error:nil];
     NSURL *file = [folder URLByAppendingPathComponent:name];
     return [data writeToURL:file atomically:YES] ? file : nil;
@@ -187,6 +187,13 @@ static int32_t BSKeepCard(NSURL *file) {
 }
 
 #pragma mark - Contract
+
+BOOL BSWaitsInCorner(NSURL *file) {
+    for (NSPanel *card in BSCards) {
+        if ([((BSCardView *)card.contentView).file.lastPathComponent isEqual:file.lastPathComponent]) return YES;
+    }
+    return NO;
+}
 
 BOOL BSKeepsInCorner(void) {
     return [NSUserDefaults.standardUserDefaults boolForKey:BSCornerKey];
